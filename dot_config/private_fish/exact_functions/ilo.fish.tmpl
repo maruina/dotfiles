@@ -1,5 +1,5 @@
 {{- if eq .profile "personal" -}}
-function ilo --description "Run ipmitool against the tavore iLO (172.16.0.7); password is fetched per call from the 1Password note tavore"
+function ilo --description "Run ipmitool against the tavore iLO (172.16.0.7); password is fetched per call from the 1Password login hp-gen8-ilo"
     if not type -q ipmitool
         echo "ipmitool is not installed; run: brew install ipmitool" >&2
         return 1
@@ -8,9 +8,9 @@ function ilo --description "Run ipmitool against the tavore iLO (172.16.0.7); pa
         echo "op CLI is not installed or not in PATH" >&2
         return 1
     end
-    set -l password (op item get tavore --vault Private --field ilo-password --reveal 2>/dev/null)
+    set -l password (op item get hp-gen8-ilo --vault Private --field password --reveal 2>/dev/null)
     if test -z "$password"
-        echo "Could not read the ilo-password field from the 1Password item tavore" >&2
+        echo "Could not read the password field from the 1Password item hp-gen8-ilo" >&2
         return 1
     end
     command ipmitool -I lanplus -H 172.16.0.7 -U Administrator -P "$password" $argv

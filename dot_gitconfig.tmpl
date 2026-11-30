@@ -1,8 +1,9 @@
 [alias]
     mainbranch = "!git remote show origin | sed -n '/HEAD branch/s/.*: //p'"
 
+    # Fetch only the current branch's upstream and fast-forward safely.
     # https://stackoverflow.com/questions/15316601/in-what-cases-could-git-pull-be-harmful
-    up = "!git remote update -p; git merge --ff-only @{u}"
+    up = "!f() { set -e; u=$(git rev-parse --abbrev-ref --symbolic-full-name @{u}); r=${u%%/*}; b=${u#*/}; git fetch --no-tags \"$r\" \"$b\"; git merge --ff-only FETCH_HEAD; }; f"
 
     # View abbreviated SHA, description, and history graph of the latest 20 commits
     l = log --pretty=oneline -n 30 --graph --abbrev-commit
@@ -56,9 +57,10 @@
     # http://michael-kuehnel.de/git/2014/11/21/git-mac-osx-and-german-umlaute.html
     precomposeunicode = false
 
-    # Speed up commands involving untracked files such as `git status`.
-    # https://git-scm.com/docs/git-update-index#_untracked_cache
-    untrackedCache = true
+    {{- if eq .chezmoi.os "darwin" }}
+    # Enable the built-in macOS fsmonitor daemon to speed up index refreshes.
+    fsmonitor = true
+    {{- end }}
     {{- if eq .profile "work" }}
 	hooksPath = /usr/local/dd/global_hooks
     {{- end }}
@@ -103,8 +105,15 @@
 [gpg]
 	format = ssh
 
-[init]
-	defaultBranch = main
+[feature]
+    # Speed up `git status` and `git checkout` in large repositories
+    # (implies core.untrackedCache = true and index.version = 4 for new repos).
+    manyFiles = true
+
+[index]
+    # Must be set explicitly to enable index.recordEndOfIndexEntries and
+    # index.recordOffsetTable for faster index reads.
+    threads = true
 
 [merge "mergiraf"]
     name = mergiraf
@@ -113,6 +122,9 @@
 {{- if eq .profile "work" }}
 [include]
 	path = {{ .chezmoi.homeDir }}/.config/datadog/git/config
+
+[maintenance]
+	repo = {{ .chezmoi.homeDir }}/go/src/github.com/DataDog/dd-source
 {{- end }}
 
 {{- if eq .profile "personal" }}

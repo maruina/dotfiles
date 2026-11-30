@@ -9,13 +9,8 @@
   "packageRules": [
     {
       "matchManagers": ["mise"],
-      "matchDepNames": ["node"],
-      "allowedVersions": "24.x"
-    },
-    {
-      "matchManagers": ["mise"],
-      "matchDepNames": ["python"],
-      "allowedVersions": "3.15.x"
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
     }
   ]
 }

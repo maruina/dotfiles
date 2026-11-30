@@ -12,7 +12,7 @@ import { getProfile } from "../_shared/profile.ts";
 import { createServer } from "node:net";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import stageRunner, { phaseDisplay, rexActivity } from "./index.ts";
-import { sessionInfo } from "./_recovery.ts";
+import { isRootRecordWorking, parseRecoveryStatusEvent, recovery, sessionInfo } from "./_recovery.ts";
 import { arpTool, createDirectArpCaller, reviewPublished } from "./_arp.ts";
 
 test("ARP review accepts an optional PR URL and bounded head limit", async () => {
@@ -692,4 +692,133 @@ test("stripOuterJsonFence unwraps fenced JSON without altering raw JSON", () => 
   assert.equal(stripOuterJsonFence('{"title":"t","body":"b"}'), '{"title":"t","body":"b"}');
   assert.equal(stripOuterJsonFence('```json\n{"title":"t","body":"b"}\n```'), '{"title":"t","body":"b"}');
   assert.equal(stripOuterJsonFence('```\n{"blocked":"missing"}\n```'), '{"blocked":"missing"}');
+});
+
+test("parseRecoveryStatusEvent and isRootRecordWorking track only the recovery block root record", () => {
+  const block = "block:rec-1";
+  const wrap = (name: string, payload: unknown, blockId = block, creator = "com.superlogical.terminal") =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        session_id: "session:s1",
+        event: { type: "block_event", payload: { block_id: blockId, creator_name: creator, name, payload } },
+      },
+    });
+  assert.equal(parseRecoveryStatusEvent(wrap("program_status_changed", { id: "", record: { state: "working" }, reason: "report" }), block), true);
+  assert.equal(parseRecoveryStatusEvent(wrap("program_status_changed", { id: "", record: { state: "done" }, reason: "report" }), block), false);
+  assert.equal(parseRecoveryStatusEvent(wrap("program_status_changed", { id: "", record: { state: "idle" }, reason: "report" }), block), false);
+  assert.equal(parseRecoveryStatusEvent(wrap("program_status_changed", { id: "", record: { state: "blocked" }, reason: "report" }), block), false);
+  assert.equal(parseRecoveryStatusEvent(wrap("program_status_changed", { id: "child", record: { state: "working" }, reason: "report" }), block), undefined);
+  assert.equal(parseRecoveryStatusEvent(wrap("program_status_changed", { id: "", record: { state: "working" }, reason: "report" }, "block:other"), block), undefined);
+  assert.equal(parseRecoveryStatusEvent(wrap("program_status_removed", { ids: [""], reason: "clear" }), block), false);
+  assert.equal(parseRecoveryStatusEvent(wrap("program_status_removed", { ids: ["child"], reason: "clear" }), block), undefined);
+  assert.equal(parseRecoveryStatusEvent(wrap("bell", {}), block), undefined);
+  assert.equal(parseRecoveryStatusEvent("not-json", block), undefined);
+
+  assert.equal(isRootRecordWorking({ records: [{ state: "working" }] }), true);
+  assert.equal(isRootRecordWorking({ records: [{ id: "", state: "working" }] }), true);
+  assert.equal(isRootRecordWorking({ records: [{ id: "child", state: "working" }, { state: "done" }] }), false);
+  assert.equal(isRootRecordWorking({ records: [] }), false);
+  assert.equal(isRootRecordWorking(null), false);
+});
+
+test("phaseDisplay ignores recovery-status events without resetting the recovery timer", () => {
+  let clock = 1000;
+  const rendered: (string[] | undefined)[] = [];
+  const appended: string[] = [];
+  const display = phaseDisplay(
+    (lines) => rendered.push(lines),
+    (summary) => appended.push(summary),
+    () => {},
+    () => clock,
+  );
+  display.onEvent({ type: "phase", phase: "recovery", at: 1000, message: "Fix failure" });
+  clock = 5000;
+  display.onEvent({ type: "recovery-status", working: true, message: "Fix failure" });
+  display.onEvent({ type: "recovery-status", working: false, message: "Fix failure" });
+  clock = 10000;
+  display.finish("done");
+  assert.equal(rendered.length, 2); // initial recovery render + clear on finish
+  assert.equal(appended[0], "done | recovery 00:09");
+});
+
+test("recovery streams block program_status transitions and cleans up the event watcher", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rec-watch-"));
+  const server = createServer();
+  const socket = path.join(dir, "r");
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
+  t.after(() => {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const endpoint = "unix://" + socket;
+  const eventsPidFile = path.join(dir, "events.pid");
+  const mockRex = path.join(dir, "mock-rex.mjs");
+  const session = "session:rec-test";
+  const anchor = "block:anchor";
+  const recBlock = "block:rec-child";
+  fs.writeFileSync(
+    mockRex,
+    `import fs from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+const args = process.argv.slice(2);
+const emit = (name, payload) => JSON.stringify({
+  type: "session_event",
+  payload: {
+    session_id: ${JSON.stringify(session)},
+    event: { type: "block_event", payload: { block_id: ${JSON.stringify(recBlock)}, creator_name: "com.superlogical.terminal", name, payload } }
+  }
+});
+if (args.includes("whoami")) {
+  console.log(JSON.stringify({ principal: { kind: "peer", transport: "unix", uid: process.getuid() }, endpoint: ${JSON.stringify(endpoint)}, session_id: ${JSON.stringify(session)}, block_id: ${JSON.stringify(anchor)} }));
+} else if (args.includes("split")) {
+  console.log(JSON.stringify({ anchor_id: ${JSON.stringify(anchor)}, block_ids: [${JSON.stringify(recBlock)}] }));
+} else if (args.includes("process")) {
+  console.log(JSON.stringify({ child: { pid: process.pid + 100000 }, foreground: { pid: process.pid + 100000, path: process.execPath, user_id: process.getuid(), cwd: process.cwd() } }));
+} else if (args.includes("program_status")) {
+  console.log(JSON.stringify({ records: [] }));
+} else if (args.includes("events")) {
+  fs.writeFileSync(${JSON.stringify(eventsPidFile)}, String(process.pid));
+  process.stdout.write(emit("program_status_changed", { id: "", record: { state: "working" }, reason: "report" }) + "\\n");
+  await delay(30);
+  process.stdout.write(emit("program_status_changed", { id: "", record: { state: "done" }, reason: "report" }) + "\\n");
+  await delay(30);
+  process.stdout.write(emit("program_status_changed", { id: "", record: { state: "working" }, reason: "report" }) + "\\n");
+  await delay(30);
+  process.stdout.write(emit("program_status_removed", { ids: [""], reason: "clear" }) + "\\n");
+  await delay(10000);
+} else if (args.includes("wait")) {
+  await delay(200);
+  console.log(JSON.stringify({ block_id: ${JSON.stringify(recBlock)}, exit_code: 0 }));
+} else if (args.includes("list")) {
+  console.log(JSON.stringify({ blocks: [] }));
+} else {
+  process.exit(3);
+}
+`,
+  );
+  const transitions: boolean[] = [];
+  await recovery({
+    cwd: dir,
+    env: { ...process.env, REX_SERVER: endpoint, REX_SESSION: session, REX_BLOCK: anchor },
+    rex: [process.execPath, mockRex],
+    argv: [process.execPath, "-e", ""],
+    signal: new AbortController().signal,
+    owner: () => {},
+    manual: () => {},
+    onStatus: (working) => transitions.push(working),
+  });
+  assert.deepEqual(transitions, [true, false, true, false]);
+  const eventsPid = Number(fs.readFileSync(eventsPidFile, "utf8"));
+  // Wait briefly for SIGTERM to reap the watcher process.
+  let alive = true;
+  for (let i = 0; i < 30 && alive; i++) {
+    try {
+      process.kill(eventsPid, 0);
+      await new Promise((r) => setTimeout(r, 20));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, "rex events watcher should be terminated after recovery exits");
 });

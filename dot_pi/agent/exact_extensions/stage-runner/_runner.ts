@@ -25,6 +25,7 @@ export type RunnerEvent =
   | ({ type: "phase"; at: number; launch?: number; slice?: PlanSlice } & (
       { phase: Exclude<Phase, "recovery"> } | { phase: "recovery"; message: string }
     ))
+  | { type: "recovery-status"; working: boolean; message: string }
   | { type: "skills"; labels: string[] }
   | { type: "message"; message: string };
 export type Options = {
@@ -693,8 +694,8 @@ async function supervise(o: Options | DesignOptions) {
         const argv = paneArgv(o, model, ["--session-dir", sessions, ...recoveryArgs]);
         privateFile(failureFile, String(error).slice(0, 65536));
         const stageName = stage[0].toUpperCase() + stage.slice(1);
-        o.onEvent({ type: "phase", phase: "recovery", at: now(),
-          message: `Fix the ${stageName} failure in the Recovery pane, then exit Pi to continue.` });
+        const recoveryMessage = `Fix the ${stageName} failure in the Recovery pane, then exit Pi to continue.`;
+        o.onEvent({ type: "phase", phase: "recovery", at: now(), message: recoveryMessage });
         await recovery({
           cwd,
           label: `Recovery: ${stageName}`,
@@ -707,6 +708,7 @@ async function supervise(o: Options | DesignOptions) {
             else privateFile(path.join(folder, "manual-command"), command);
           },
           owner,
+          onStatus: (working) => o.onEvent({ type: "recovery-status", working, message: recoveryMessage }),
         });
         clean();
         for (const writer of sessionInfo(sessions, cwd, expected).models) {

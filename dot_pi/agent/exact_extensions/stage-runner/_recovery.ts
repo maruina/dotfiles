@@ -2,7 +2,7 @@ import { buildRexArgs, isRexId, matchesForegroundProcess, verifyLocalRexEndpoint
 import { qualifiedId } from "../_shared/model.ts";
 import * as fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -52,6 +52,154 @@ type Ownership = { session: string; anchor: string; block?: string; pid?: number
 function hasExit(value: unknown): boolean {
   return typeof value === "object" && value !== null && "exit_code" in value && Number.isSafeInteger(value.exit_code);
 }
+const MAX_EVENT_LINE_BYTES = 64 * 1024;
+
+export function parseRecoveryStatusEvent(line: string, blockId: string): boolean | undefined {
+  let msg: unknown;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!msg || typeof msg !== "object") return undefined;
+  const top = msg as { type?: unknown; payload?: { event?: unknown } };
+  if (top.type !== "session_event") return undefined;
+  const ev = top.payload?.event as
+    | {
+        type?: unknown;
+        payload?: {
+          block_id?: unknown;
+          creator_name?: unknown;
+          name?: unknown;
+          payload?: { id?: unknown; record?: { state?: unknown }; ids?: unknown };
+        };
+      }
+    | undefined;
+  if (!ev || ev.type !== "block_event") return undefined;
+  const bp = ev.payload;
+  if (!bp || bp.block_id !== blockId || bp.creator_name !== "com.superlogical.terminal") return undefined;
+  if (bp.name === "program_status_changed") {
+    if (bp.payload?.id !== "") return undefined;
+    return bp.payload?.record?.state === "working";
+  }
+  if (bp.name === "program_status_removed") {
+    const ids = bp.payload?.ids;
+    if (Array.isArray(ids) && ids.includes("")) return false;
+  }
+  return undefined;
+}
+
+export function isRootRecordWorking(response: unknown): boolean {
+  if (!response || typeof response !== "object") return false;
+  const records = (response as { records?: unknown }).records;
+  if (!Array.isArray(records)) return false;
+  return records.some(
+    (r) =>
+      r &&
+      typeof r === "object" &&
+      ((r as { id?: unknown }).id === undefined || (r as { id?: unknown }).id === "") &&
+      (r as { state?: unknown }).state === "working",
+  );
+}
+
+function watchBlockWorking(opts: {
+  exe: string;
+  rexArgs: string[];
+  rexOptions: { cwd: string; env: NodeJS.ProcessEnv };
+  session: string;
+  block: string;
+  onStatus: (working: boolean) => void;
+  readStatus: () => Promise<string>;
+}): () => void {
+  let stopped = false;
+  let sawEvent = false;
+  let streamClosed = false;
+  let lastWorking: boolean | undefined;
+  const report = (working: boolean) => {
+    if (stopped || working === lastWorking) return;
+    lastWorking = working;
+    try {
+      opts.onStatus(working);
+    } catch {
+      // Status updates are advisory and must never interrupt recovery.
+    }
+  };
+  let child: ChildProcess | undefined;
+  try {
+    child = spawn(opts.exe, [...opts.rexArgs, "--timeout=5s", "events", "-s", opts.session, "--json"], {
+      cwd: opts.rexOptions.cwd,
+      env: opts.rexOptions.env,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return () => {
+      stopped = true;
+    };
+  }
+  const onStreamEnd = () => {
+    streamClosed = true;
+    if (lastWorking) report(false);
+  };
+  child.on("error", onStreamEnd);
+  child.on("close", onStreamEnd);
+  let buf = "";
+  let oversized = false;
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => {
+    if (stopped) return;
+    let start = 0;
+    while (start < chunk.length) {
+      const nl = chunk.indexOf("\n", start);
+      if (nl === -1) {
+        if (!oversized) {
+          buf += chunk.slice(start);
+          if (Buffer.byteLength(buf, "utf8") > MAX_EVENT_LINE_BYTES) {
+            buf = "";
+            oversized = true;
+          }
+        }
+        break;
+      }
+      const line = oversized ? "" : buf + chunk.slice(start, nl);
+      buf = "";
+      oversized = false;
+      start = nl + 1;
+      if (!line.trim()) continue;
+      const working = parseRecoveryStatusEvent(line, opts.block);
+      if (working !== undefined) {
+        sawEvent = true;
+        report(working);
+      }
+    }
+  });
+  // Read current status once in case the recovery pane started working before
+  // the event stream connected (for example, verify recovery starts with a prompt).
+  opts.readStatus().then(
+    (stdout) => {
+      if (stopped || sawEvent || streamClosed) return;
+      try {
+        if (isRootRecordWorking(JSON.parse(stdout))) report(true);
+      } catch {
+        // Ignore malformed initial status responses.
+      }
+    },
+    () => {
+      // Initial status read is best-effort.
+    },
+  );
+  return () => {
+    stopped = true;
+    child?.stdout?.destroy();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore if the process already exited.
+      }
+    }
+  };
+}
+
 export async function recovery(o: {
   cwd: string;
   env: NodeJS.ProcessEnv;
@@ -61,6 +209,7 @@ export async function recovery(o: {
   signal: AbortSignal;
   owner: (state: Ownership | null) => void;
   manual: (command: string, display: boolean) => void;
+  onStatus?: (working: boolean) => void;
 }) {
   const { REX_SERVER, REX_SESSION: envSession, REX_BLOCK: anchor } = o.env;
   if (!REX_SERVER || !anchor) throw Error("Missing local Rex IDs");
@@ -181,7 +330,23 @@ export async function recovery(o: {
       return (e as NodeJS.ErrnoException).code ?? (e as Error).message;
     }
   };
-  const failure = o.signal.aborted ? "Run canceled" : await observationFailure(false, o.signal);
+  const stopWatching = o.onStatus
+    ? watchBlockWorking({
+        exe,
+        rexArgs,
+        rexOptions,
+        session,
+        block,
+        onStatus: o.onStatus,
+        readStatus: () => rex("block", "call", "-s", session, "-b", block, "program_status"),
+      })
+    : undefined;
+  let failure: string | undefined;
+  try {
+    failure = o.signal.aborted ? "Run canceled" : await observationFailure(false, o.signal);
+  } finally {
+    stopWatching?.();
+  }
   if (failure || o.signal.aborted) {
     let current = await reconcile(failure ?? "Run canceled");
     if (!hasExit(current?.last_exit)) {

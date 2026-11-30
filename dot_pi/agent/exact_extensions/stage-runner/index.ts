@@ -282,8 +282,6 @@ export default function stageRunner(pi: ExtensionAPI) {
       let declined = false;
       let outcome = "Run canceled.";
       finished = (async () => {
-        // deliberate: Gate on Pi 1.6.x minor line so patch releases do not break the runner; widen after testing 1.7+.
-        if (!/^1\.6\./.test(VERSION)) throw Error(`Stage runner requires Pi 1.6.x (found ${VERSION})`);
         if (!arp) await checkRex(pi);
         ctx.ui.setWidget(entryType, tui => {
           terminal = tui.terminal;

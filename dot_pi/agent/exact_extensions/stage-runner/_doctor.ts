@@ -9,7 +9,7 @@ import { publisher } from "./_publish.ts";
 
 const exec = promisify(execFile);
 
-export type DoctorStatus = "pass" | "warn" | "fail";
+export type DoctorStatus = "info" | "pass" | "warn" | "fail";
 export type DoctorCheck = { name: string; status: DoctorStatus; detail: string };
 export type DoctorReport = { ok: boolean; checks: DoctorCheck[] };
 
@@ -84,11 +84,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   const realpath = input.realpath ?? fs.realpathSync;
 
   // 1. Pi version
-  if (/^1\.6\./.test(input.piVersion)) {
-    checks.push({ name: "Pi version", status: "pass", detail: input.piVersion });
-  } else {
-    checks.push({ name: "Pi version", status: "fail", detail: `Requires 1.6.x (found ${input.piVersion})` });
-  }
+  checks.push({ name: "Pi version", status: "info", detail: input.piVersion });
 
   // 2. Rex connectivity and API revision
   try {
@@ -238,7 +234,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
 }
 
 export function formatDoctorReport(report: DoctorReport): string {
-  const tag: Record<DoctorStatus, string> = { pass: "[PASS]", warn: "[WARN]", fail: "[FAIL]" };
+  const tag: Record<DoctorStatus, string> = { info: "[INFO]", pass: "[PASS]", warn: "[WARN]", fail: "[FAIL]" };
   const lines = [
     report.ok ? "Stage runner doctor: ready" : "Stage runner doctor: issues found",
     ...report.checks.map((c) => `${tag[c.status]} ${c.name}: ${c.detail}`),

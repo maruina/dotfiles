@@ -1,11 +1,11 @@
 [alias]
-    mainbranch = "!git remote show origin | sed -n '/HEAD branch/s/.*: //p'"
+    mainbranch = "!git rev-parse --abbrev-ref origin/HEAD | sed 's|^origin/||'"
 
     # Fetch only the current branch's upstream and fast-forward safely.
     # https://stackoverflow.com/questions/15316601/in-what-cases-could-git-pull-be-harmful
     up = "!f() { set -e; u=$(git rev-parse --abbrev-ref --symbolic-full-name @{u}); r=${u%%/*}; b=${u#*/}; git fetch --no-tags \"$r\" \"$b\"; git merge --ff-only FETCH_HEAD; }; f"
 
-    # View abbreviated SHA, description, and history graph of the latest 20 commits
+    # View abbreviated SHA, description, and history graph of the latest 30 commits
     l = log --pretty=oneline -n 30 --graph --abbrev-commit
 
     # View the current working tree status using the short format
@@ -31,15 +31,16 @@
     # Find commits by commit message
     fm = "!f() { git log --pretty=format:'%C(yellow)%h  %Cblue%ad  %Creset%s%Cgreen  [%cn] %Cred%d' --decorate --date=short --grep=$1; }; f"
 
-    # Remove branches that have already been merged with master
+    # Remove branches that have already been merged (skip current and worktree-checked-out branches)
     # a.k.a. ‘delete merged’
-    dm = "!git branch --merged | grep -v '\\*' | xargs -n 1 git branch -d"
+    dm = "!git branch --merged | grep -v '^[+*]' | xargs -r -n 1 git branch -d"
 
-    gone = "!f() { git fetch --all --prune; git branch -vv | awk '/: gone]/{gsub(/^[+* ]+/,\"\"); print $1}' | xargs git branch -D; }; f"
+    gone = "!f() { git fetch --all --prune; git branch -vv | awk '/: gone]/{gsub(/^[+* ]+/,\"\"); print $1}' | xargs -r git branch -D; }; f"
 
 [push]
     # https://git-scm.com/docs/git-config#git-config-pushdefault
     default = current
+    autoSetupRemote = true
     # Keep branch pushes branch-only; push tags explicitly when needed.
     followTags = false
 
@@ -49,13 +50,6 @@
     # (e.g. pi, scripts) so git rebase --continue never blocks waiting for vim.
     # In a real terminal, delegates to $VISUAL or $EDITOR.
     editor = sh -c '[ -t 0 ] && exec "${VISUAL:-${EDITOR:-vim}}" "$@" || exit 0' --
-    # Make `git rebase` safer on macOS
-    # More info: <http://www.git-tower.com/blog/make-git-rebase-safe-on-osx/>
-    trustctime = false
-
-    # Prevent showing files whose names contain non-ASCII symbols as unversioned.
-    # http://michael-kuehnel.de/git/2014/11/21/git-mac-osx-and-german-umlaute.html
-    precomposeunicode = false
 
     {{- if eq .chezmoi.os "darwin" }}
     # Enable the built-in macOS fsmonitor daemon to speed up index refreshes.
@@ -70,8 +64,17 @@
     ui = auto
 
 [pull]
-    rebase = true
     ff = only
+
+[branch]
+    sort = -committerdate
+
+[rebase]
+    autosquash = true
+    updateRefs = true
+
+[help]
+    autocorrect = prompt
 
 [apply]
     # Detect whitespace errors when applying a patch
@@ -80,7 +83,7 @@
 [merge]
     # Include summaries of merged commits in newly created merge commit messages
     log = true
-    conflictstyle = diff3
+    conflictstyle = zdiff3
 
 [init]
 	defaultBranch = main
@@ -92,6 +95,9 @@
 
 [diff]
     external = difft
+    algorithm = histogram
+    renames = true
+    mnemonicPrefix = true
 
 [url "git@github.com:"]
 	insteadOf = https://github.com/

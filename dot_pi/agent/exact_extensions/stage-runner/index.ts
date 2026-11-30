@@ -89,6 +89,7 @@ export function phaseDisplay(
         present(() => notify(event.message.replace(/[\x00-\x1f\x7f-\x9f]/g, "?")));
         return;
       }
+      if (event.type === "recovery-status") return;
       if (event.type === "skills") {
         skills = event.labels.length ? "skills: " + event.labels.join(", ") : "";
         tick();
@@ -324,10 +325,11 @@ export default function stageRunner(pi: ExtensionAPI) {
           notify: (message: string) => ctx.ui.notify(message, "warning"),
         };
         if (design) {
+          const designRecoveryMessage = "Resolve design review findings in the Rex pane";
           const designProgress = (message: string) => {
             if (message.startsWith("Starting design-draft")) activity.working("design-draft", 15);
             else if (message.startsWith("Starting design-review")) activity.working("design-review", 50);
-            else if (message.startsWith("Resuming design reviewer")) activity.recovery("Resolve design review findings in the Rex pane");
+            else if (message.startsWith("Resuming design reviewer")) activity.recovery(designRecoveryMessage);
             else if (message.startsWith("Starting design-plan")) activity.working("design-plan", 80);
             progress(message);
           };
@@ -339,7 +341,18 @@ export default function stageRunner(pi: ExtensionAPI) {
             designProgress("Using feature worktree " + designCwd);
           }
           designProgress("Run started.");
-          const evidence = await runDesign({ ...shared, cwd: designCwd, brief: designBrief, author: models.execute, reviewer: models.verify, progress: designProgress });
+          const evidence = await runDesign({
+            ...shared,
+            cwd: designCwd,
+            brief: designBrief,
+            author: models.execute,
+            reviewer: models.verify,
+            progress: designProgress,
+            onRecoveryStatus: (working) => {
+              if (working) activity.working("Design review recovery in progress in the Rex pane");
+              else activity.recovery(designRecoveryMessage);
+            },
+          });
           state = "done";
           outcome = "Run complete; evidence " + evidence;
           return;
@@ -384,6 +397,9 @@ export default function stageRunner(pi: ExtensionAPI) {
             if (event.type === "phase") {
               if (event.phase === "recovery") activity.recovery(event.message);
               else activity.phase(event.phase);
+            } else if (event.type === "recovery-status") {
+              if (event.working) activity.working("Recovery in progress in the Recovery pane");
+              else activity.recovery(event.message);
             }
             display?.onEvent(event);
           },

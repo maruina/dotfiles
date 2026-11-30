@@ -17,6 +17,7 @@ export type DesignOptions = Pick<
   author: Choice;
   reviewer: Choice;
   progress: (message: string) => void;
+  onRecoveryStatus?: (working: boolean) => void;
 };
 
 function ensure(ok: boolean, reason: string): asserts ok {
@@ -334,7 +335,7 @@ export async function designStages(
   };
   const head = () => git("rev-parse", "HEAD");
   const artifact = (commit: string, rel: string) => validateArtifact(o.cwd, git, commit, rel);
-  const openPane = (f: string, argv: string[]) =>
+  const openPane = (f: string, argv: string[], onStatus?: (working: boolean) => void) =>
     recovery({
       cwd: o.cwd,
       env: o.env!,
@@ -342,6 +343,7 @@ export async function designStages(
       argv,
       signal,
       owner,
+      onStatus,
       manual: (cmd, display) => {
         if (display) o.notify?.(cmd);
         else privateFile(path.join(f, "manual-command"), cmd);
@@ -439,7 +441,7 @@ export async function designStages(
   ensure(/^Status: Draft\r?$/.test(decode(original).split("\n")[1] ?? ""), "Invalid reviewed Draft header");
   if (review.status === "needs-human") {
     o.progress("Resuming design reviewer; evidence " + r);
-    await openPane(r, paneArgv(o, o.reviewer, ["--session", reviewer.file]));
+    await openPane(r, paneArgv(o, o.reviewer, ["--session", reviewer.file]), o.onRecoveryStatus);
     privateFile(path.join(dir, "completed"), "needs-human");
     prune(o.root);
     throw Error("needs-human: design review ended without automatic approval");

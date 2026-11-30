@@ -48,9 +48,9 @@ EOF
 {{ end -}}
 
 {{- if eq .profile "work" }}
-brew install orcactl
-brew install computectl
-brew install deployctl
+dogbrew install orcactl
+dogbrew install computectl
+dogbrew install deployctl
 {{- end }}
 brew install 1password-cli
 brew install siderolabs/tap/talosctl

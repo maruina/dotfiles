@@ -9,7 +9,7 @@ function baseInput(overrides: Partial<DoctorInput> = {}): DoctorInput {
   return {
     cwd,
     root: "/tmp/lifecycle-runs",
-    piVersion: "1.6.1",
+    piVersion: "1.7.0",
     scopedModels: [
       { provider: "ai-gw-anthropic", id: "claude-opus-5-5" },
       { provider: "ai-gw-google", id: "gemini-4-neon" },
@@ -42,19 +42,19 @@ function baseInput(overrides: Partial<DoctorInput> = {}): DoctorInput {
 test("runDoctor passes when all prerequisites are satisfied", async () => {
   const report = await runDoctor(baseInput());
   assert.equal(report.ok, true);
-  assert.equal(report.checks.every((c) => c.status === "pass"), true);
+  assert.equal(report.checks.filter((c) => c.name !== "Pi version").every((c) => c.status === "pass"), true);
   const formatted = formatDoctorReport(report);
   assert.match(formatted, /^Stage runner doctor: ready\n/);
+  assert.match(formatted, /\[INFO\] Pi version: 1\.7\.0/);
   assert.match(formatted, /\[PASS\] Scoped models: 2 distinct models across 2 vendors/);
   assert.match(formatted, /\[PASS\] GitHub target: work profile · ddoghq\/demo \(matteo-ruina_ddog\) · new draft PR · ARP eligible/);
 });
 
-test("runDoctor reports failures for bad Pi version, Rex error, single model, retained lock, and broken signing", async () => {
+test("runDoctor reports failures for Rex error, single model, retained lock, and broken signing", async () => {
   const cwd = "/repo/worktree";
   const expectedLock = path.join("/tmp/lifecycle-runs", "lock-" + createHash("sha256").update(cwd).digest("hex"));
   const report = await runDoctor(
     baseInput({
-      piVersion: "1.5.9",
       scopedModels: [{ provider: "ai-gw-google", id: "gemini-4-neon" }],
       checkRex: async () => {
         throw Error("Rex API revision 17 is too old");
@@ -73,7 +73,6 @@ test("runDoctor reports failures for bad Pi version, Rex error, single model, re
   );
   assert.equal(report.ok, false);
   const byName = new Map(report.checks.map((c) => [c.name, c]));
-  assert.equal(byName.get("Pi version")?.status, "fail");
   assert.equal(byName.get("Rex")?.status, "fail");
   assert.equal(byName.get("Scoped models")?.status, "fail");
   assert.equal(byName.get("Worktree")?.status, "warn");

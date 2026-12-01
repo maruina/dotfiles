@@ -92,6 +92,13 @@ export function phaseDisplay(
   }
   return {
     onEvent(event: RunnerEvent) {
+      if (event.type === "run-start" || event.type === "resume-checkpoint" || event.type === "resume-unavailable") {
+        const summary = event.type === "run-start" ? `Run started: ${event.runId}`
+          : event.type === "resume-checkpoint" ? `To resume: /stage-runner-resume ${event.runId}`
+          : `Cannot resume: ${event.reason}`;
+        present(() => append(summary));
+        return;
+      }
       if (event.type === "message") {
         present(() => notify(event.message.replace(/[\x00-\x1f\x7f-\x9f]/g, "?")));
         return;
@@ -223,7 +230,9 @@ export default function stageRunner(pi: ExtensionAPI) {
   }
   const entryType = "stage-runner-progress";
   pi.registerEntryRenderer<string>(entryType, (entry, _options, theme) =>
-    new Text(`${theme.fg("accent", "Stage runner")} — ${entry.data ?? ""}`, 1, 0),
+    new Text(entry.data?.startsWith("To resume: ")
+      ? entry.data
+      : `${theme.fg("accent", "Stage runner")} — ${entry.data ?? ""}`, 1, 0),
   );
   let active: AbortController | undefined, finished: Promise<void> | undefined, shuttingDown = false;
   const progress = (message: string) => {

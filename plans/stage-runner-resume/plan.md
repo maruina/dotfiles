@@ -83,11 +83,14 @@ The unit tests passed (50). The subprocess suite exceeded the 240-second command
 **Delivers:** Pi shows the active ID and retains the exact resume command across reloads.
 **Blocked by:** Task 1
 **Traces to:** Make the run ID discoverable without inspecting files
+**Execution writer:** openai/gpt-6.2-sol
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_index.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_integration.test.ts`
 
-- [ ] Add failing tests for the active run ID, durable checkpoint entry before cancel or reload, stop message with an eligible resume command, and stop message without a command when resume is unsafe.
-- [ ] Pass structured run and checkpoint state to the display; do not parse printed prose as lifecycle control. Make eligibility and stop messages agree with the command's safety checks.
-- [ ] Run the focused display and stage-runner subprocess tests. Commit with `feat(stage-runner): print the checkpoint resume command`.
+- [x] Add failing tests for the active run ID, durable checkpoint entry before cancel or reload, stop message with an eligible resume command, and stop message without a command when resume is unsafe.
+- [x] Pass structured run and checkpoint state to the display; do not parse printed prose as lifecycle control. Make eligibility and stop messages agree with the command's safety checks.
+- [x] Run the focused display and stage-runner subprocess tests. Commit with `feat(stage-runner): print the checkpoint resume command`.
+
+The reopened-session test failed before implementation because the transcript did not contain the run ID. The tests use Pi's `SessionManager` to reopen a saved session before the final progress entry. The 43 focused unit tests, the complete and resume subprocess cases, and typecheck passed. The first subprocess pass matched `clean` instead of the existing `Worktree is dirty` refusal. The rerun passed after the assertion named the actual blocker.
 
 ### Task 3: Document how to resume and how to handle a refusal
 **Delivers:** Operator and future-agent instructions for resume and manual fallback.

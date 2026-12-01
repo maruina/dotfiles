@@ -661,7 +661,7 @@ for (const failure of [
     }, entry => summaries.push(entry),
       message => progress.push(message), () => clock);
     t.after(() => {
-      assert.equal(summaries.length, 1);
+      assert.match(summaries.at(-1) ?? "", /^(complete|canceled|stopped)\b/);
       assert.equal(widget, undefined);
     });
     let reviewTime = 0;
@@ -748,9 +748,11 @@ for (const failure of [
       now: () => (clock += 1000),
       onEvent: (event: import("./_runner.ts").RunnerEvent) => {
         display.onEvent(event);
-        if (resumeCase && event.type === "phase" && event.phase === "execute" && event.slice?.number === 2)
+        if (resumeCase && event.type === "phase" && event.phase === "execute" && event.slice?.number === 2) {
+          const activeId = fs.readdirSync(options.root).find(name => name.startsWith("run-"));
+          assert.deepEqual(summaries, [`Run started: ${activeId}`, `To resume: /stage-runner-resume ${activeId}`]);
           controller.abort();
-        assert.deepEqual(summaries, []);
+        }
         if (event.type === "phase") {
           assert.equal(event.at, clock);
           phases.push(event.phase + (event.launch === undefined ? "" : ":" + event.launch));
@@ -855,6 +857,8 @@ for (const failure of [
     if (resumeCase) {
       await assert.rejects(result, /abort/i);
       const [source] = fs.readdirSync(options.root);
+      const command = `To resume: /stage-runner-resume ${source}`;
+      assert.deepEqual(summaries.slice(0, -1), [`Run started: ${source}`, command, command]);
       const accepted = path.join(options.root, source, "execute-1", "accepted.json");
       const oldEvidence = fs.readFileSync(accepted, "utf8");
       const checkpoint = JSON.parse(oldEvidence).head;
@@ -865,7 +869,9 @@ for (const failure of [
       fs.writeFileSync(bare + ".pr", "1");
       assert.equal(fs.existsSync(bare + ".pushes"), false);
       const resumeOptions = { ...options, runId: source, signal: new AbortController().signal,
-        confirm: async () => false, onEvent: () => assert.fail("Started a stage before consent"),
+        confirm: async () => false, onEvent: (event: import("./_runner.ts").RunnerEvent) => {
+          assert.notEqual(event.type, "phase", "Started a stage before consent");
+        },
       };
       const refused = async (check: RegExp) => {
         await assert.rejects(runResume(resumeOptions), check);
@@ -930,6 +936,21 @@ for (const failure of [
         return true;
       } }), /remote feature ref.*not an ancestor/i);
       git("--git-dir=" + bare, "update-ref", "refs/heads/feature", checkpoint);
+      const recoveryEntries: string[] = [];
+      const recoveryDisplay = phaseDisplay(() => {}, entry => recoveryEntries.push(entry), () => {});
+      await assert.rejects(runResume({ ...resumeOptions, onEvent: recoveryDisplay.onEvent }), /declined/i);
+      assert.match(recoveryEntries[0] ?? "", /^Run started: run-/);
+      assert.notEqual(recoveryEntries[0], `Run started: ${source}`);
+      assert.equal(recoveryEntries.at(-1), command);
+      const newDirty = path.join(cwd, "untracked");
+      recoveryEntries.length = 0;
+      await assert.rejects(runResume({ ...resumeOptions, onEvent: recoveryDisplay.onEvent, confirm: async () => {
+        fs.writeFileSync(newDirty, "not part of the checkpoint");
+        return false;
+      } }), /declined/i);
+      assert.match(recoveryEntries.at(-1) ?? "", /^Cannot resume: Worktree is dirty/i);
+      assert.ok(recoveryEntries.every(entry => !entry.includes("To resume:")));
+      fs.unlinkSync(newDirty);
       const resumed: string[] = [];
       const trace = path.join(temp, "resume-git-trace");
       await runResume({ ...options, runId: source, signal: new AbortController().signal,
@@ -1239,10 +1260,10 @@ for (const failure of [
     if (recovering) {
       if (failure === "recover-verify") {
         assert.deepEqual(phases.slice(-6), ["verify:1", "recovery", "verify:2", "recovery", "verify:3", "publish"]);
-        assert.match(summaries[0]!, /verify 00:03 · recovery 00:02/);
+        assert.match(summaries.at(-1)!, /verify 00:03 · recovery 00:02/);
       }
-      if (failure === "recover-cancel") assert.match(summaries[0]!, /^canceled .*recovery/);
-      if (failure === "recover-refuse") assert.match(summaries[0]!, /^stopped .*recovery/);
+      if (failure === "recover-cancel") assert.match(summaries.at(-1)!, /^canceled .*recovery/);
+      if (failure === "recover-refuse") assert.match(summaries.at(-1)!, /^stopped .*recovery/);
       if (failure === "recover-writer") {
         assert.deepEqual(phases, ["execute:1", "recovery", "execute:2", "simplify", "verify:1", "publish"]);
       }
@@ -1308,6 +1329,8 @@ for (const failure of [
       assert.equal(fs.readFileSync(path.join(options.root, bundle, "completed"), "utf8"), "VERIFIED");
     }
     if (!failure) {
+      assert.equal(summaries.filter(entry => entry.startsWith("To resume: ")).length, 1);
+      assert.ok(!summaries.some(entry => entry.startsWith("Cannot resume: ")));
       assert.match(stages.at(-1)!.at(-1)!, /Set "findings" to a flat JSON array of finding objects \(use \[\] when there are none\)/);
       for (const file of fs.readdirSync(options.root, { recursive: true, encoding: "utf8" })) {
         const full = path.join(options.root, file);

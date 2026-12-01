@@ -29,6 +29,9 @@ export type RunnerEvent =
   | { type: "recovery-status"; working: boolean; message: string }
   | { type: "skills"; labels: string[] }
   | { type: "task-progress"; progress: TaskProgress | undefined }
+  | { type: "run-start"; runId: string }
+  | { type: "resume-checkpoint"; runId: string }
+  | { type: "resume-unavailable"; reason: string }
   | { type: "message"; message: string };
 export type Options = {
   cwd: string;
@@ -581,7 +584,7 @@ export function inspectResume(o: ResumeInput) {
   return readCheckpoint(o);
 }
 
-function readCheckpoint(o: ResumeInput, ownsLock?: () => boolean) {
+function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: true }) {
   if (!runIdPattern.test(o.runId))
     throw Error("Expected one generated run ID: /stage-runner-resume <run-id>");
   if ((o.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1") throw Error("Nested stage-runner is not allowed");
@@ -590,13 +593,18 @@ function readCheckpoint(o: ResumeInput, ownsLock?: () => boolean) {
   privateDirectory(o.root);
   const root = fs.realpathSync(o.root);
   if (root === cwd || root.startsWith(cwd + path.sep)) throw Error("Run root must be outside Git");
-  if (ownsLock ? !ownsLock() : evidenceStat(lockPath(root, cwd))) throw Error("Worktree lock is active or uncertain; inspect it before resuming");
+  if (lock ? !lock.owns() : evidenceStat(lockPath(root, cwd))) throw Error("Worktree lock is active or uncertain; inspect it before resuming");
   const dir = path.join(root, o.runId);
   privateDirectory(dir);
-  const completed = evidenceStat(path.join(dir, "completed"));
-  if (!completed?.isFile() || completed.uid !== process.getuid?.() || completed.mode & 0o077 || completed.size > 65536)
-    throw Error("Source run has no private completion marker; inspect its state before resuming");
-  const info = evidence(path.join(dir, "run.json"));
+  // The live runner checks its own new checkpoint before the completion marker can exist.
+  if (!lock?.active) {
+    const completed = evidenceStat(path.join(dir, "completed"));
+    if (!completed?.isFile() || completed.uid !== process.getuid?.() || completed.mode & 0o077 || completed.size > 65536)
+      throw Error("Source run has no private completion marker; inspect its state before resuming");
+  }
+  const metadata = path.join(dir, "run.json");
+  if (!evidenceStat(metadata)) throw Error("Source run has no recorded execute plan");
+  const info = evidence(metadata);
   const { plan, blob, originalHead, pinnedBase } = info;
   const branch = git("symbolic-ref", "--short", "HEAD");
   if (["main", "master", resolveOriginDefaultBranch(git)].includes(branch)) throw Error("Choose the original feature branch");
@@ -700,8 +708,11 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
     (o.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1",
   );
   const { dir, signal, owner, ownsLock, complete, failure, release, markUncertain } = acquireRun(o, resume?.input.runId);
+  const runId = path.basename(dir);
+  let acceptedExecute = false, stopped = false;
   let pending: { head: string; fixes: FindingFix[]; evidence: string } | undefined;
   try {
+    if ("plan" in o) o.onEvent({ type: "run-start", runId });
     clean();
     if (git("rev-parse", "HEAD") !== base) throw Error("HEAD changed during preflight");
     if ("brief" in o) {
@@ -712,7 +723,7 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
     }
     const checkResume = () => {
       if (!resume) return;
-      const checkpoint = readCheckpoint(resume.input, ownsLock);
+      const checkpoint = readCheckpoint(resume.input, { owns: ownsLock });
       if (JSON.stringify(checkpoint) !== JSON.stringify(resume.checkpoint) || checkpoint.head !== originalHead)
         throw Error("Resume checkpoint changed during preflight");
     };
@@ -1066,6 +1077,16 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
               : "validated handoff",
         }),
       );
+      if (stage === "execute") {
+        acceptedExecute = true;
+        if (remaining.length) {
+          const eligible = (() => {
+            try { readCheckpoint({ ...o, runId }, { owns: ownsLock, active: true }); return true; }
+            catch { return false; } // Stop-time validation reports the refusal if this remains the latest checkpoint.
+          })();
+          if (eligible) o.onEvent({ type: "resume-checkpoint", runId });
+        }
+      }
       if (stage === "verify") {
         phase("publish");
         await priorPublication?.checkHead(signal);
@@ -1148,8 +1169,24 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
     complete(target.review ? "VERIFIED; ARP complete" : "VERIFIED");
     return dir;
   } catch (error) {
+    stopped = true;
     throw failure(error, pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "");
   } finally {
-    release();
+    try { release(); }
+    finally {
+      if (stopped && "plan" in o) {
+        const source = !acceptedExecute && resume ? resume.input : { ...o, runId };
+        let event: RunnerEvent;
+        try {
+          const checkpoint = inspectResume(source);
+          if (!acceptedExecute && resume && checkpoint.head !== resume.checkpoint.head)
+            throw Error("Source checkpoint changed; inspect its evidence");
+          event = { type: "resume-checkpoint", runId: source.runId };
+        } catch (error) {
+          event = { type: "resume-unavailable", reason: safe(error instanceof Error ? error.message : String(error)) };
+        }
+        o.onEvent(event);
+      }
+    }
   }
 }

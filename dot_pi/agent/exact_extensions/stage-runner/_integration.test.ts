@@ -868,7 +868,8 @@ for (const failure of [
       git("--git-dir=" + bare, "fetch", cwd, "HEAD:refs/heads/feature");
       fs.writeFileSync(bare + ".pr", "1");
       assert.equal(fs.existsSync(bare + ".pushes"), false);
-      const resumeOptions = { ...options, runId: source, signal: new AbortController().signal,
+      const mainBeforeResume = git("rev-parse", "HEAD").toString().trim();
+      const resumeOptions = { ...options, cwd: repo, runId: source, signal: new AbortController().signal,
         confirm: async () => false, onEvent: (event: import("./_runner.ts").RunnerEvent) => {
           assert.notEqual(event.type, "phase", "Started a stage before consent");
         },
@@ -890,6 +891,15 @@ for (const failure of [
       const runBytes = fs.readFileSync(runFile);
       fs.writeFileSync(runFile, JSON.stringify({ cwd, branch: "feature", startCommit: originalHead }));
       await refused(/invalid execute run/i);
+      const original = JSON.parse(runBytes.toString());
+      for (const [metadata, reason] of [
+        [{ ...original, plan: path.join(cwd, "plan.md") }, /invalid execute run/i],
+        [{ ...original, plan: path.join(cwd, "plans/missing/plan.md") }, /not available at its original worktree path/i],
+        [{ ...original, target: { ...original.target, branch: "different-feature" } }, /not on the recorded feature branch/i],
+      ] as const) {
+        fs.writeFileSync(runFile, JSON.stringify(metadata));
+        await refused(reason);
+      }
       fs.writeFileSync(runFile, runBytes);
       const newer = path.join(sourceDir, "execute-10");
       fs.mkdirSync(newer, { mode: 0o700 });
@@ -953,7 +963,7 @@ for (const failure of [
       fs.unlinkSync(newDirty);
       const resumed: string[] = [];
       const trace = path.join(temp, "resume-git-trace");
-      await runResume({ ...options, runId: source, signal: new AbortController().signal,
+      await runResume({ ...resumeOptions,
         env: { ...options.env, GIT_TRACE2_EVENT: trace },
         models: { ...options.models, execute: { ...model, id: "next" } },
         confirm: async (target) => {
@@ -967,6 +977,9 @@ for (const failure of [
         },
       });
       assert.deepEqual(resumed, ["execute:2", "simplify", "verify", "publish"]);
+      assert.equal(git("symbolic-ref", "--short", "HEAD").toString().trim(), "main");
+      assert.equal(git("rev-parse", "HEAD").toString().trim(), mainBeforeResume);
+      assert.equal(git("status", "--porcelain").toString().trim(), "");
       const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).at(-1));
       assert.equal(calls.length, 4);
       assert.ok(calls[1].includes(`current candidate ${checkpoint}`));

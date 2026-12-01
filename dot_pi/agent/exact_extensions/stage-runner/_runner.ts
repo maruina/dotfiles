@@ -588,12 +588,8 @@ function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: t
   if (!runIdPattern.test(o.runId))
     throw Error("Expected one generated run ID: /stage-runner-resume <run-id>");
   if ((o.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1") throw Error("Nested stage-runner is not allowed");
-  const git = createGitRunner(o.cwd, o.env);
-  const cwd = fs.realpathSync(git("rev-parse", "--show-toplevel"));
   privateDirectory(o.root);
   const root = fs.realpathSync(o.root);
-  if (root === cwd || root.startsWith(cwd + path.sep)) throw Error("Run root must be outside Git");
-  if (lock ? !lock.owns() : evidenceStat(lockPath(root, cwd))) throw Error("Worktree lock is active or uncertain; inspect it before resuming");
   const dir = path.join(root, o.runId);
   privateDirectory(dir);
   // The live runner checks its own new checkpoint before the completion marker can exist.
@@ -606,14 +602,22 @@ function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: t
   if (!evidenceStat(metadata)) throw Error("Source run has no recorded execute plan");
   const info = evidence(metadata);
   const { plan, blob, originalHead, pinnedBase } = info;
-  const branch = git("symbolic-ref", "--short", "HEAD");
-  if (["main", "master", resolveOriginDefaultBranch(git)].includes(branch)) throw Error("Choose the original feature branch");
   const target = info.target as Record<string, unknown> | undefined;
-  if (!objectId(info.base) || !objectId(blob) || !objectId(originalHead) || !target || target.branch !== branch ||
-      typeof plan !== "string" || /[\r\n\0]/.test(plan) || !path.isAbsolute(plan)) throw Error("Invalid execute run or feature branch");
+  if (!objectId(info.base) || !objectId(blob) || !objectId(originalHead) || typeof target?.branch !== "string" ||
+      typeof plan !== "string" || /[\r\n\0]/.test(plan) || !path.isAbsolute(plan) || !/\/plans\/[^/]+\/plan\.md$/.test(plan))
+    throw Error("Invalid execute run or feature branch");
+  if (!evidenceStat(plan)?.isFile() || fs.realpathSync(plan) !== plan)
+    throw Error("Recorded plan is not available at its original worktree path");
+  const git = createGitRunner(lock ? o.cwd : path.dirname(plan), o.env);
+  const cwd = fs.realpathSync(git("rev-parse", "--show-toplevel"));
   const rel = path.relative(cwd, plan);
-  if (rel.startsWith("../") || !/(^|\/)plans\/[^/]+\/plan\.md$/.test(rel) || fs.realpathSync(plan) !== plan)
-    throw Error("Resume from the original worktree and committed plan");
+  if (rel.startsWith("../") || !/(^|\/)plans\/[^/]+\/plan\.md$/.test(rel))
+    throw Error("Recorded plan is outside the original worktree");
+  if (root === cwd || root.startsWith(cwd + path.sep)) throw Error("Run root must be outside Git");
+  if (lock ? !lock.owns() : evidenceStat(lockPath(root, cwd))) throw Error("Worktree lock is active or uncertain; inspect it before resuming");
+  const branch = git("symbolic-ref", "--short", "HEAD");
+  if (branch !== target.branch || ["main", "master", resolveOriginDefaultBranch(git)].includes(branch))
+    throw Error("The original worktree is not on the recorded feature branch: " + safe(target.branch));
   assertCleanBranch(git, branch);
   const head = git("rev-parse", "HEAD");
   const ancestor = (older: string, newer: string) => git("merge-base", older, newer) === older;
@@ -667,7 +671,7 @@ function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: t
     const checkpointBlob = git("rev-parse", `${head}:${rel}`);
     const initial = git("show", checkpointBlob);
     if (!sliceBoundary(initial) || !activeSlice(git("show", blob))) throw Error("Accepted execute checkpoint is not a clean slice boundary with work remaining");
-    return { plan, head, base, blob, checkpointBlob, writers, branch };
+    return { cwd, plan, head, base, blob, checkpointBlob, writers, branch };
   }
   throw Error("No accepted execute checkpoint in source run");
 }
@@ -675,7 +679,8 @@ function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: t
 export const run = (o: Options) => supervise(o);
 export const runResume = async (o: Omit<Options, "plan"> & { runId: string }) => {
   const resume = inspectResume(o);
-  return supervise({ ...o, plan: resume.plan }, { input: o, checkpoint: resume });
+  const input = { ...o, cwd: resume.cwd };
+  return supervise({ ...input, plan: resume.plan }, { input, checkpoint: resume });
 };
 export const runDesign = (o: DesignOptions) => supervise(o);
 

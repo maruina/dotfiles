@@ -27,6 +27,7 @@
 | `cli-best-practices` | skill-loader | Add a Pi slash command | Required one run ID, rejected paths before model selection, and disclosed the publication target before execution. |
 | `chezmoi` | skill-loader | Change a managed extension | Edited only the source worktree; did not apply rendered targets. |
 | `write` | skill-loader | Write operator messages and the ledger | Used exact commands and named the condition that prevents resume. |
+| `diataxis` | skill-loader | Document checkpoint recovery | Added a recovery procedure based on the latest stop message. |
 
 ## Implementation Contract
 ### Components affected
@@ -98,8 +99,10 @@ The reopened-session test failed before implementation because the transcript di
 **Traces to:** Goal and both requirements
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md`, `AGENTS.md`
 
-- [ ] Document where the run ID appears, how to run the command from the original worktree, why an advanced `main` does not trigger a rebase, and when to inspect the old bundle instead of retrying. Update `dot_pi/agent/AGENTS.md` so global lifecycle guidance mentions `/stage-runner-resume <run-id>` for eligible interrupted execute checkpoints instead of directing all started plans to manual `/execute`. Keep lifecycle implementation policy in its owning component and add only durable invocation and testing guidance to repo-root `AGENTS.md` where it helps.
-- [ ] Check whether prompt contract tests need an update. Update them if an existing lifecycle prompt changes; otherwise keep prompts unchanged. Check the rendered documentation target through chezmoi. Commit documentation with `docs(stage-runner): explain checkpoint resume`.
+- [x] Document where the run ID appears, how to run the command from the original worktree, why an advanced `main` does not trigger a rebase, and when to inspect the old bundle instead of retrying. Update `dot_pi/agent/AGENTS.md` so global lifecycle guidance mentions `/stage-runner-resume <run-id>` for eligible interrupted execute checkpoints instead of directing all started plans to manual `/execute`. Keep lifecycle implementation policy in its owning component and add only durable invocation and testing guidance to repo-root `AGENTS.md` where it helps.
+- [x] Check whether prompt contract tests need an update. Update them if an existing lifecycle prompt changes; otherwise keep prompts unchanged. Check the rendered documentation target through chezmoi. Commit documentation with `docs(stage-runner): explain checkpoint resume`.
+
+No lifecycle prompt changed, so the existing prompt contract tests did not need an update. A targeted `chezmoi diff` showed the resume guide and global agent guidance in the expected targets. The root `AGENTS.md` is repository-only.
 
 ### Task 4: Final verification
 **Delivers:** Full local evidence before separate independent verification and publication.

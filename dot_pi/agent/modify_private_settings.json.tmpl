@@ -28,7 +28,8 @@ printf '%s\n' "$input" | jq '
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/research-web",
     "npm:@datadog/pi-plugin",
     "npm:@pi-minimal/mention-skills",
-    "npm:pi-observational-memory"
+    "npm:pi-observational-memory",
+    "npm:pi-minimalist@1.0.0"
   ] |
   .["observational-memory"] = {
     "compactAfterTokensMode": "ratio",
@@ -57,7 +58,8 @@ printf '%s\n' "$input" | jq '
   .packages = [
     "npm:@datadog/pi-plugin",
     "npm:@pi-minimal/mention-skills",
-    "npm:pi-observational-memory"
+    "npm:pi-observational-memory",
+    "npm:pi-minimalist@1.0.0"
   ] |
   .["observational-memory"] = {
     "compactAfterTokensMode": "ratio",

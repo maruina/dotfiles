@@ -355,6 +355,8 @@ Verification: `npm test` passed 455 tests with 4 expected skips. The eight promp
 
 Verification: `env -u PI_STAGE_RUNNER_CHILD npm run test:all` passed with 455 unit tests, 4 expected skips, 153 integration tests, and passing typecheck and offline Pi smoke checks. The smoke check uses the installed Pi configuration; the source tests exercise the candidate with fixtures. The 27 explicit targets plus the two changed `_fixtures` targets previewed successfully. `chezmoi cat` matched all 29 source files. `git diff --check origin/main...HEAD` passed. No targets were applied, and no remote writes occurred. Independent verification, live readiness, and live ARP capture and settlement remain pending.
 
+Simplification (google/gemini-4-neon): Removed the duplicate `VALID_STAGES` set in `_handoff.ts` by checking `Object.hasOwn(parametersByStage, stage)` directly, and moved the seven misplaced helper-script assertions in `lifecycle-prompts.test.mjs` back into `prompts wire deterministic helper scripts for each automated operation`. Re-ran `env -u PI_STAGE_RUNNER_CHILD npm test` (455 pass, 4 skipped), `npm run typecheck`, and `env -u PI_STAGE_RUNNER_CHILD npm run test:integration` (153 pass).
+
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
 
 ## Learning candidates

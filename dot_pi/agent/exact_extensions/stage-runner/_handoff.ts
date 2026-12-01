@@ -13,18 +13,6 @@ export type HandoffStage =
   | "design-review"
   | "design-plan";
 
-const VALID_STAGES = new Set<string>([
-  "execute",
-  "simplify",
-  "verify",
-  "startup-check",
-  "arp-fix",
-  "pr-draft",
-  "design-draft",
-  "design-review",
-  "design-plan",
-]);
-
 const nonblank = (s: unknown): s is string => typeof s === "string" && s.trim().length > 0;
 const oid = (v: unknown): v is string => typeof v === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -153,7 +141,7 @@ const parametersByStage: Record<HandoffStage, TObject> = {
 export default function stageRunnerHandoff(pi: ExtensionAPI): void {
   const handoffPath = process.env.PI_STAGE_RUNNER_HANDOFF ?? process.env.PI_DESIGN_HANDOFF;
   const stage = process.env.PI_STAGE_RUNNER_STAGE ?? process.env.PI_DESIGN_STAGE;
-  if (!handoffPath || !stage || !VALID_STAGES.has(stage)) return;
+  if (!handoffPath || !stage || !Object.hasOwn(parametersByStage, stage)) return;
   const typedStage = stage as HandoffStage;
 
   pi.registerTool({

@@ -102,6 +102,13 @@ test("prompts wire deterministic helper scripts for each automated operation", (
   assert.match(prompt("plan.md"), /lifecycle-git\.mjs["']?\s+lint-plan/);
   assert.match(prompt("systematic-review.md"), /lifecycle-git\.mjs["']?\s+lint-plan/);
   assert.match(prompt("execute.md"), /lifecycle-git\.mjs["']?\s+next-slice/);
+  assert.match(prompt("pr-create.md"), /lifecycle-git\.mjs["']?\s+resolve-base/);
+  assert.match(prompt("pr-validate.md"), /pr-validate-report\/workspace\.mjs/);
+  assert.match(prompt("pr-validate.md"), /pr-validate-report\/render\.mjs/);
+  assert.match(prompt("disk-cleanup.md"), /disk-cleanup\.mjs["']?\s+measure/);
+  assert.match(prompt("disk-cleanup.md"), /disk-cleanup\.mjs["']?\s+scan-worktrees/);
+  assert.match(prompt("weekly-summary.md"), /weekly-evidence\.mjs/);
+  assert.match(prompt("learn.md"), /learn-evidence\.mjs/);
 });
 
 test("managed writer prompts use one slice writer location and require the handoff tool", () => {
@@ -112,13 +119,6 @@ test("managed writer prompts use one slice writer location and require the hando
   for (const name of ["execute.md", "simplify.md", "systematic-review.md"]) {
     assert.doesNotMatch(prompt(name), /submit_stage_handoff`\s*\(or /, name);
   }
-  assert.match(prompt("pr-create.md"), /lifecycle-git\.mjs["']?\s+resolve-base/);
-  assert.match(prompt("pr-validate.md"), /pr-validate-report\/workspace\.mjs/);
-  assert.match(prompt("pr-validate.md"), /pr-validate-report\/render\.mjs/);
-  assert.match(prompt("disk-cleanup.md"), /disk-cleanup\.mjs["']?\s+measure/);
-  assert.match(prompt("disk-cleanup.md"), /disk-cleanup\.mjs["']?\s+scan-worktrees/);
-  assert.match(prompt("weekly-summary.md"), /weekly-evidence\.mjs/);
-  assert.match(prompt("learn.md"), /learn-evidence\.mjs/);
 });
 
 test("core skills referenced by lifecycle prompts exist in skill roots", () => {

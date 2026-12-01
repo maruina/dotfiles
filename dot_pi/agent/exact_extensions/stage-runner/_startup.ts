@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
 
@@ -29,6 +29,8 @@ export type StartupRebaseParams = {
   onStartupPhase: () => void;
   message: (text: string) => void;
   markUncertain: () => void;
+  spawnRebase?: (bin: string, args: string[], options: SpawnOptions) => ChildProcess;
+  rebaseTermGraceMs?: number;
 };
 
 export async function runStartupRebase(params: StartupRebaseParams): Promise<string> {
@@ -52,6 +54,8 @@ export async function runStartupRebase(params: StartupRebaseParams): Promise<str
     onStartupPhase,
     message,
     markUncertain,
+    spawnRebase = spawn,
+    rebaseTermGraceMs = 3000,
   } = params;
   onStartupPhase();
   const context = `original ${originalHead}, pinned ${pinnedBase}`;
@@ -94,7 +98,7 @@ export async function runStartupRebase(params: StartupRebaseParams): Promise<str
   const rebaseSignal = AbortSignal.any([signal, AbortSignal.timeout(120000)]);
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(
+      const child = spawnRebase(
         "git",
         [
           "-c",
@@ -110,18 +114,26 @@ export async function runStartupRebase(params: StartupRebaseParams): Promise<str
         { cwd, env, stdio: "ignore", detached: true },
       );
       let failure: Error | undefined;
+      let escalation: ReturnType<typeof setTimeout> | undefined;
       const abort = () => {
-        if (!child.pid) return;
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") failure = Error("Could not stop Git rebase");
-        }
+        const pid = child.pid;
+        if (!pid) return;
+        const stop = (stopSignal: NodeJS.Signals) => {
+          try {
+            process.kill(-pid, stopSignal);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") failure = Error("Could not stop Git rebase");
+          }
+        };
+        // Let Git remove its index lock before rebase --abort runs.
+        stop("SIGTERM");
+        escalation = setTimeout(() => stop("SIGKILL"), rebaseTermGraceMs);
       };
       child.once("error", (error) => {
         failure = error;
       });
       child.once("close", (code) => {
+        clearTimeout(escalation);
         rebaseSignal.removeEventListener("abort", abort);
         if (failure || code !== 0)
           reject(failure ?? Error(rebaseSignal.aborted ? "Rebase canceled or timed out" : `Git rebase exited with ${code}`));

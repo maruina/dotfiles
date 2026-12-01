@@ -12,7 +12,7 @@ import { decode, privateFile, prune } from "./_lock.ts";
 
 export type DesignOptions = Pick<
   Options,
-  "cwd" | "root" | "env" | "signal" | "notify" | "prefix" | "rexCommand" | "executable" | "idleMs" | "wallMs"
+  "cwd" | "root" | "env" | "signal" | "notify" | "prefix" | "rexCommand" | "executable" | "idleMs" | "wallMs" | "profilePath"
 > & {
   brief: string;
   author: Choice;

@@ -81,7 +81,7 @@ function parseSseJsonRpc(raw: string, id: number): Record<string, unknown> | und
   return tryFlush();
 }
 
-async function fetchDdtoolToken(env: NodeJS.ProcessEnv | undefined, signal: AbortSignal): Promise<string> {
+export async function fetchDdtoolToken(env: NodeJS.ProcessEnv | undefined, signal: AbortSignal): Promise<string> {
   try {
     const { stdout } = await execFileAsync(
       "ddtool",

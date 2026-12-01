@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { qualifiedId } from "../_shared/model.ts";
+import { getProfile } from "../_shared/profile.ts";
 import { validateHandoffPayload, type HandoffStage } from "./_handoff.ts";
 import { decode, privateFile, safe } from "./_lock.ts";
 
@@ -78,17 +79,18 @@ function gatewayExtensionPath(env: NodeJS.ProcessEnv): string {
   return path.join(env.HOME ?? "", "go/src/github.com/DataDog/datadog-pi-packages/packages/dd-ai-gateway/extensions/dd-ai-gateway/index.ts");
 }
 
+const sharedChildExtensions = [
+  path.resolve(import.meta.dirname, "../compute-guardrails.ts"),
+  path.resolve(import.meta.dirname, "../context-kit/index.ts"),
+];
+
 export function workExtensions(env: NodeJS.ProcessEnv, includeWriterGuardrails = false): string[] {
   const base = [
     gatewayExtensionPath(env),
     path.resolve(import.meta.dirname, "../pi-client-session-id/index.ts"),
   ];
   if (!includeWriterGuardrails) return base;
-  return [
-    ...base,
-    path.resolve(import.meta.dirname, "../compute-guardrails.ts"),
-    path.resolve(import.meta.dirname, "../context-kit/index.ts"),
-  ];
+  return [...base, ...sharedChildExtensions];
 }
 
 function optionalChildExtensions(stage: Stage | "startup-check" | "design-review" | "arp-fix"): string[] {
@@ -105,15 +107,13 @@ function optionalChildExtensions(stage: Stage | "startup-check" | "design-review
 export function stageChildExtensions(
   env: NodeJS.ProcessEnv,
   stage: Stage | "startup-check" | "design-review" | "arp-fix",
+  profilePath?: string,
 ): string[] {
-  const core = [
-    ...workExtensions(env, true),
+  return [
+    ...(getProfile(env, profilePath) === "work" ? workExtensions(env, true) : sharedChildExtensions),
     path.resolve(import.meta.dirname, "./_handoff.ts"),
+    ...optionalChildExtensions(stage),
   ];
-  // deliberate: arp-fix is work-profile-only so core work extensions stay required unconditionally,
-  // whereas multi-profile stages filter optional work extensions by presence on disk.
-  const resolvedCore = stage === "arp-fix" ? core : core.filter((file) => fs.existsSync(file));
-  return [...resolvedCore, ...optionalChildExtensions(stage)];
 }
 
 export async function* events(source: AsyncIterable<Buffer> | Iterable<Buffer>) {
@@ -170,7 +170,7 @@ export class WallTimeout extends Error {
   }
 }
 
-export async function attempt(o: Pick<Options, "models" | "env" | "executable" | "prefix" | "cwd" | "idleMs" | "wallMs"> & Partial<Pick<Options, "onEvent">> & { onTurnEnd?: () => void }, stage: Stage | "startup-check" | "arp-fix" | "design-review", dir: string, prompt: string, signal: AbortSignal,
+export async function attempt(o: Pick<Options, "models" | "env" | "executable" | "prefix" | "cwd" | "idleMs" | "wallMs" | "profilePath"> & Partial<Pick<Options, "onEvent">> & { onTurnEnd?: () => void }, stage: Stage | "startup-check" | "arp-fix" | "design-review", dir: string, prompt: string, signal: AbortSignal,
   drafting?: { extensions: string[]; accept: (message: unknown) => void }, handoffOut?: string, resume?: { file: string; session: string }) {
   signal.throwIfAborted();
   const extra: string[] = [];
@@ -198,11 +198,11 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
       "--tools", "read", ...drafting.extensions.flatMap(file => ["--extension", file]));
   } else if (stage === "arp-fix") {
     extra.push("--no-extensions", "--no-approve",
-      ...stageChildExtensions(env, "arp-fix").flatMap(ext => ["--extension", ext]),
+      ...stageChildExtensions(env, "arp-fix", o.profilePath).flatMap(ext => ["--extension", ext]),
       "--exclude-tools", "mcp__*,codemode,tool_search");
   } else {
     extra.push("--no-extensions", "--no-approve",
-      ...stageChildExtensions(env, stage).flatMap(ext => ["--extension", ext]));
+      ...stageChildExtensions(env, stage, o.profilePath).flatMap(ext => ["--extension", ext]));
     if (stage === "verify" || stage === "startup-check") {
       extra.push("--exclude-tools", "write,edit");
     }

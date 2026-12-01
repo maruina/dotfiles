@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { stageChildExtensions } from "./_child.ts";
+import { publisher } from "./_publish.ts";
+import { runStartupRebase, type StartupRebaseParams } from "./_startup.ts";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
@@ -14,6 +18,73 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import stageRunner, { phaseDisplay, rexActivity } from "./index.ts";
 import { isRootRecordWorking, parseRecoveryStatusEvent, recovery, sessionInfo } from "./_recovery.ts";
 import { arpTool, createDirectArpCaller, reviewPublished } from "./_arp.ts";
+
+test("stageChildExtensions honors the explicit profile and keeps shared extensions", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stage-profile-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const profilePath = path.join(dir, "profile.json");
+  for (const profile of ["work", "personal"]) {
+    fs.writeFileSync(profilePath, JSON.stringify({ profile }));
+    const files = stageChildExtensions({ HOME: dir, PI_PROFILE: profile === "work" ? "personal" : "work" }, "execute", profilePath);
+    for (const name of ["dd-ai-gateway/index.ts", "pi-client-session-id/index.ts"]) {
+      assert.equal(files.some(file => file.endsWith(name)), profile === "work", name);
+    }
+    for (const name of ["compute-guardrails.ts", "context-kit/index.ts"]) {
+      assert.ok(files.some(file => file.endsWith(name)), name);
+    }
+  }
+});
+
+for (const exitsOnTerm of [true, false]) {
+  test(`startup rebase abort tries SIGTERM first (exits on SIGTERM: ${exitsOnTerm})`, { timeout: 5000 }, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "startup-signal-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const ctrl = new AbortController();
+    const child = Object.assign(new EventEmitter(), { pid: 1_000_000 });
+    const calls: string[] = [];
+    t.mock.method(process, "kill", (pid: number, signal: string) => {
+      assert.equal(pid, -child.pid);
+      calls.push(signal);
+      if (signal === "SIGKILL" || exitsOnTerm) queueMicrotask(() => child.emit("close", null));
+      return true;
+    });
+    const pub = publisher(dir, undefined, { PI_PROFILE: "personal" }, ctrl.signal);
+    const params: StartupRebaseParams = {
+      o: {} as StartupRebaseParams["o"], cwd: dir, env: {}, dir,
+      branch: "feature", rel: "plan.md", blob: "blob", originalHead: "original", pinnedBase: "base", remoteHead: "absent",
+      target: {} as StartupRebaseParams["target"], publication: pub, signal: ctrl.signal,
+      clean: () => {}, ancestor: () => assert.fail("Unexpected ancestor check"), onStartupPhase: () => {},
+      message: () => {}, markUncertain: () => assert.fail("Unexpected uncertain state"),
+      git: (...args) => {
+        if (args.includes("--git-path")) return `.git/fixture-${args.at(-1)}`;
+        if (args.includes("--abort")) calls.push("rebase --abort");
+        return "original";
+      },
+      spawnRebase: () => {
+        queueMicrotask(() => ctrl.abort());
+        return child as unknown as ChildProcess;
+      },
+      rebaseTermGraceMs: 5,
+    };
+    await assert.rejects(runStartupRebase(params), /stopped.*restored original.*no remote write/);
+    assert.deepEqual(calls, exitsOnTerm ? ["SIGTERM", "rebase --abort"] : ["SIGTERM", "SIGKILL", "rebase --abort"]);
+  });
+}
+
+for (const failing of ["git", "gh"]) {
+  test(`publisher inspect does not expose failing ${failing} output`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publish-output-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const script = (bin: string, source: string) => fs.writeFileSync(path.join(dir, bin), `#!${process.execPath}\n${source}`, { mode: 0o700 });
+    const failure = 'console.log("synthetic-stdout-token"); console.error("synthetic-stderr-token"); process.exit(1);';
+    script("git", failing === "git" ? failure : 'console.log(process.argv[2] === "remote" ? "git@github.com:maruina/demo.git" : "feature");');
+    script("gh", failure);
+    const env = { ...process.env, PATH: dir, PI_PROFILE: "personal", GH_TOKEN: "synthetic-gh-token", GITHUB_TOKEN: "synthetic-github-token" };
+    await assert.rejects(publisher(dir, undefined, env, AbortSignal.timeout(5000)).inspect(), {
+      message: failing === "git" ? "git remote failed" : "gh auth failed",
+    });
+  });
+}
 
 test("lock release failure stops a successful run without masking a failed run", async () => {
   const { finalizeRun } = await import("./_lock.ts");

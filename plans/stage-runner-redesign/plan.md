@@ -73,7 +73,7 @@
 - **Full gate (`npm run test:all`):** Runs unit, integration, typecheck, and smoke checks.
 
 ### Validation Limits
-- Fixture-based tests prove Git, Rex protocol, GitHub CLI, and ARP HTTP contracts deterministically, but do not prove live GitHub SSH/API authentication, live `ddtool` token issuance, or live ARP server behavior (accepted limit matching `stage-runner/README.md`; covered under `## Post-publication validation`).
+- Fixture-based tests prove Git, Rex protocol, GitHub CLI, and ARP HTTP contracts deterministically, but do not prove live GitHub SSH/API authentication, live `ddtool` token issuance, or live ARP server behavior The pre-use check below confirms readiness and startup wording only. A separate check on an authorized test PR confirms live ARP review capture and settlement.
 - `_rex-wait.test.mjs` requires `PI_STAGE_RUNNER_REX_SMOKE=1` against a real Rex server and is skipped in routine `npm run test:all` (accepted existing limit; this plan does not modify Rex wait logic).
 
 ### Advisory Learning Lookup
@@ -286,4 +286,5 @@ The system SHALL terminate `git rebase` with `SIGTERM` before `SIGKILL`, align `
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
 
 ## Post-publication validation
-- **Live `/stage-runner-doctor` and startup confirmation check:** After independent `/verify`, apply only the reviewed target files with `chezmoi --source "$PWD" apply`, restart Pi in a local Rex pane on a feature branch, run `/stage-runner-doctor`, and confirm all checks pass (including `ARP auth` in work profile on a `ddoghq/*` repo). Owner: `@maruina`. Trigger: after `/verify` passes and before first live `/stage-runner` publication run. Expected evidence: `Stage runner doctor: ready` output. Gates: live `/stage-runner` use.
+- **Live `/stage-runner-doctor` and startup confirmation check:** After independent `/verify`, apply only the reviewed target files with `chezmoi --source "$PWD" apply`, restart Pi in a local Rex pane on a feature branch, run `/stage-runner-doctor`, and confirm all checks pass (including `ARP auth` in work profile on a `ddoghq/*` repo). Owner: `@maruina`. Trigger: after `/verify` passes and before first live `/stage-runner` publication run. Check the startup confirmation against the approved target and decline it. Expected evidence: `Stage runner doctor: ready` and confirmation wording for the approved target. Gates: live `/stage-runner` use.
+- **Live ARP review capture and settlement:** After the readiness gate passes and the operator separately authorizes a test PR on an ARP-eligible repository, publish the independently verified test candidate. Confirm that ARP captures the review for that SHA. For an approved finding fix, confirm that ARP records the finding as addressed with the fix SHA only after GitHub confirms the published verified head. Owner: `@maruina`. Expected evidence: the test PR, reviewed SHA, finding ID, and stored settlement with the fix SHA. Gates: rollout beyond the authorized test PR. This check does not replace pre-publication fixture tests or independent verification.

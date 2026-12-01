@@ -51,6 +51,11 @@ function duration(ms: number) {
   return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, "0")).join(":");
 }
 
+function displayTitle(value: string) {
+  const chars = Array.from(value.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, "?"));
+  return chars.length > 60 ? chars.slice(0, 59).join("") + "…" : chars.join("");
+}
+
 const phaseLabel = (phase: Phase) => (phase === "review" ? "Waiting for ARP review" : phase);
 
 export function phaseDisplay(
@@ -77,11 +82,13 @@ export function phaseDisplay(
     if (active) totals.set(active.phase, (totals.get(active.phase) ?? 0) + at - active.at);
   }
   let skills = "";
+  let taskRow = "";
   const history = () => [...totals].map(([phase, ms]) => phaseLabel(phase) + " " + duration(ms)).join(" · ");
   function tick() {
     if (!active) return;
     const { at } = active;
-    present(() => widget([[`${label} · ${duration(now() - at)}`, history(), skills].filter(Boolean).join(" | ")]));
+    const phaseRow = [`${label} · ${duration(now() - at)}`, history()].filter(Boolean).join(" | ");
+    present(() => widget([phaseRow, skills, taskRow].filter(Boolean)));
   }
   return {
     onEvent(event: RunnerEvent) {
@@ -95,12 +102,20 @@ export function phaseDisplay(
         tick();
         return;
       }
+      if (event.type === "task-progress") {
+        if (active?.phase !== "execute") return;
+        const progress = event.progress;
+        taskRow = progress ? `${progress.done}/${progress.total} tasks committed` : "";
+        if (progress?.next) taskRow += ` · Next: Task ${progress.next.number} — ${displayTitle(progress.next.title)}`;
+        tick();
+        return;
+      }
       freeze(event.at);
       active = event;
+      taskRow = "";
       const { phase, launch, slice } = event;
       if (phase === "execute" && slice) {
-        const title = Array.from(slice.title.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, "?"));
-        label = `execute slice ${slice.number}: ${title.length > 60 ? title.slice(0, 59).join("") + "…" : title.join("")}`;
+        label = `execute slice ${slice.number}: ${displayTitle(slice.title)}`;
       } else {
         label = launch === undefined ? phaseLabel(phase) : phase === "execute" ? `execute slice ${launch}` : `verify ${launch} of 3`;
       }

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { activeSlice, completedTasks, events, validate, preflight, prepareDraft, prune, runDesign } from "./_runner.ts";
+import { activeSlice, completedTasks, events, validate, preflight, prepareDraft, prune, runDesign, sliceTaskProgress } from "./_runner.ts";
 import { stripOuterJsonFence } from "./_draft.ts";
 import { getProfile } from "../_shared/profile.ts";
 
@@ -199,6 +199,49 @@ test("active slice ignores ungrouped tasks and fenced headings and tasks", () =>
   assert.equal(activeSlice("~~~md\n### Slice 1: Example\n- [ ] fake\n~~~\n- [ ] real"), undefined);
   assert.equal(activeSlice("### Slice 1: First\n````md\n```\n- [ ] fake\n````\n## Other\n- [ ] real"), undefined);
   assert.equal(activeSlice("### Slice 1: First\n### Slice 2\n- [ ] untitled"), undefined);
+});
+
+test("task progress counts only tasks with checkboxes in the selected slice", () => {
+  const plan = [
+    "### Slice 1: First",
+    "### Task 1: API", "- [x] schema", "- [X] tests",
+    "### Task 2: Coordinator", "- [x] tests", "- [ ] controller",
+    "~~~md", "### Task 3: Example", "- [ ] unrelated", "~~~",
+    "### Task 3: Adoption", "- [ ] controller",
+    "### Slice 2: Second", "### Task 4: Dispatch", "- [ ] controller",
+  ].join("\n");
+  assert.deepEqual(sliceTaskProgress(plan, 1), {
+    done: 1, total: 3, next: { number: 2, title: "Coordinator" },
+  });
+  assert.deepEqual(sliceTaskProgress(plan.replaceAll("[ ]", "[x]"), 1), { done: 3, total: 3 });
+  assert.deepEqual(sliceTaskProgress(plan, 2), {
+    done: 0, total: 1, next: { number: 4, title: "Dispatch" },
+  });
+  assert.equal(sliceTaskProgress("### Slice 1: First\n- [ ] ungrouped", 1), undefined);
+});
+
+test("execute widget puts skills before task progress and keeps the slice timer", () => {
+  let widget: string[] | undefined;
+  let now = 0;
+  const display = phaseDisplay(lines => { widget = lines; }, () => {}, () => {}, () => now);
+  try {
+    display.onEvent({ type: "phase", phase: "execute", at: now, slice: { number: 1, title: "First" } });
+    display.onEvent({ type: "skills", labels: ["skill-loader"] });
+    now = 44000;
+    display.onEvent({ type: "task-progress", progress: {
+      done: 1, total: 3, next: { number: 2, title: "Coordinator\x1b" },
+    } });
+    assert.deepEqual(widget, [
+      "execute slice 1: First · 00:44", "skills: skill-loader",
+      "1/3 tasks committed · Next: Task 2 — Coordinator?",
+    ]);
+    display.onEvent({ type: "skills", labels: [] });
+    assert.deepEqual(widget, ["execute slice 1: First · 00:44", "1/3 tasks committed · Next: Task 2 — Coordinator?"]);
+    display.onEvent({ type: "phase", phase: "simplify", at: now });
+    assert.deepEqual(widget, ["simplify · 00:00 | execute 00:44"]);
+  } finally {
+    display.finish("complete");
+  }
 });
 
 test("execute widget uses the plan slice and replaces control characters before capping the title", () => {

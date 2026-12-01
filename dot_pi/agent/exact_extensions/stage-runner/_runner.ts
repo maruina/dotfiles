@@ -21,12 +21,14 @@ type Stage = "execute" | "simplify" | "verify";
 export type Choice = { provider: string; id: string; thinking: string };
 export type Phase = Stage | "startup" | "recovery" | "publish" | "review" | "fix";
 type PlanSlice = { number: number; title: string };
+type TaskProgress = { done: number; total: number; next?: { number: number; title: string } };
 export type RunnerEvent =
   | ({ type: "phase"; at: number; launch?: number; slice?: PlanSlice } & (
       { phase: Exclude<Phase, "recovery"> } | { phase: "recovery"; message: string }
     ))
   | { type: "recovery-status"; working: boolean; message: string }
   | { type: "skills"; labels: string[] }
+  | { type: "task-progress"; progress: TaskProgress | undefined }
   | { type: "message"; message: string };
 export type Options = {
   cwd: string;
@@ -149,6 +151,34 @@ export function activeSlice(plan: string): PlanSlice | undefined {
   }
 }
 
+export function sliceTaskProgress(plan: string, sliceNumber: number): TaskProgress | undefined {
+  let inside = false;
+  let task: { number: number; title: string; checks: number; pending: boolean } | undefined;
+  let done = 0, total = 0;
+  let next: TaskProgress["next"];
+  for (const line of unfencedLines(plan)) {
+    if (/^### Slice\b|^## /.test(line)) {
+      if (inside) break;
+      inside = Number(/^### Slice (\d+):\s*\S/.exec(line)?.[1]) === sliceNumber;
+    } else if (inside && /^### /.test(line)) {
+      const heading = /^### Task (\d+):\s*(.+)$/.exec(line);
+      const number = Number(heading?.[1]);
+      const title = heading?.[2].trim();
+      task = title && Number.isSafeInteger(number) && number > 0
+        ? { number, title, checks: 0, pending: false } : undefined;
+    } else if (inside && /^\s*- \[[ xX]\] .+$/.test(line)) {
+      if (!task) return undefined;
+      if (task.checks++ === 0) { total++; done++; }
+      if (!task.pending && /^\s*- \[ \] /.test(line)) {
+        task.pending = true;
+        done--;
+        next ??= { number: task.number, title: task.title };
+      }
+    }
+  }
+  return total ? { done, total, ...(next && { next }) } : undefined;
+}
+
 export function preflight(plan: string, ids: readonly string[], nested: boolean) {
   if (nested) throw Error("Nested stage-runner is not allowed");
   if (ids.slice(0, 2).includes(ids[2])) throw Error("Choose an independent verifier");
@@ -244,7 +274,7 @@ export function handoff(file: string, stage: HandoffStage) {
   }
 }
 
-export async function attempt(o: Pick<Options, "models" | "env" | "executable" | "prefix" | "cwd" | "idleMs" | "wallMs"> & Partial<Pick<Options, "onEvent">>, stage: Stage | "startup-check" | "arp-fix" | "design-review", dir: string, prompt: string, signal: AbortSignal,
+export async function attempt(o: Pick<Options, "models" | "env" | "executable" | "prefix" | "cwd" | "idleMs" | "wallMs"> & Partial<Pick<Options, "onEvent">> & { onTurnEnd?: () => void }, stage: Stage | "startup-check" | "arp-fix" | "design-review", dir: string, prompt: string, signal: AbortSignal,
   drafting?: { extensions: string[]; accept: (message: unknown) => void }, handoffOut?: string) {
   signal.throwIfAborted();
   const extra: string[] = [];
@@ -370,6 +400,7 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
           if (e.type === "message_end" && e.message?.role === "assistant") assistant = e.message;
           if (e.type === "agent_settled") settled = e.aborted === false;
           if (e.type === "turn_start") turn++;
+          if (e.type === "turn_end") o.onTurnEnd?.();
         }
       } catch (err) {
         stop("Invalid Pi stream: " + safe(String(err)));
@@ -615,8 +646,31 @@ async function supervise(o: Options | DesignOptions) {
         clean();
         verifies++;
       }
+      let onTurnEnd: (() => void) | undefined;
       if (stage === "execute") {
-        phase(stage, ++slices, activeSlice(prev === base ? initial : git("show", prev + ":" + rel)));
+        const committedPlan = prev === base ? initial : git("show", prev + ":" + rel);
+        const slice = activeSlice(committedPlan);
+        phase(stage, ++slices, slice);
+        if (slice) {
+          const reportTasks = (plan: string) =>
+            o.onEvent({ type: "task-progress", progress: sliceTaskProgress(plan, slice.number) });
+          reportTasks(committedPlan);
+          let observedHead = prev;
+          // deliberate: Refresh at turn boundaries. Use a Git event source if progress must update during a tool call.
+          onTurnEnd = () => {
+            let plan: string;
+            try {
+              const head = git("rev-parse", "HEAD");
+              if (head === observedHead) return;
+              plan = git("show", head + ":" + rel);
+              observedHead = head;
+            } catch {
+              // Display reads must not replace the Git checks that accept or reject a handoff.
+              return;
+            }
+            reportTasks(plan);
+          };
+        }
       } else {
         phase(stage, stage === "verify" && !pending ? verifies : undefined);
       }
@@ -637,7 +691,7 @@ async function supervise(o: Options | DesignOptions) {
               throw Error("git diff --check failed" + (detail ? ": " + safe(detail) : ""));
             }
           }
-          const lastMessage = await attempt(o, stage, folder, prompt, signal, undefined, out);
+          const lastMessage = await attempt({ ...o, onTurnEnd }, stage, folder, prompt, signal, undefined, out);
           let h: Record<string, unknown>;
           try {
             h = handoff(out, stage);

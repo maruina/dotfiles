@@ -542,8 +542,8 @@ for (const failure of [
     fs.mkdirSync(path.join(repo, "plans/demo"), { recursive: true });
     fs.writeFileSync(
       path.join(repo, "plans/demo/plan.md"),
-      `### Slice 1${failure ? "" : ": First"}\n` + (failure === "started" ? "- [x]" : "- [ ]") +
-        ` first\n### Slice 2${failure ? "" : ": Second"}\n- [ ] second\n`,
+      `### Slice 1${failure ? "" : ": First"}\n### Task 1: First task\n` + (failure === "started" ? "- [x]" : "- [ ]") +
+        ` first\n### Slice 2${failure ? "" : ": Second"}\n### Task 2: Second task\n- [ ] second\n`,
     );
     git("add", ".");
     git("commit", "-qm", "plan");
@@ -647,7 +647,7 @@ for (const failure of [
     const widgetLines: string[] = [];
     const display = phaseDisplay(lines => {
       widget = lines;
-      if (!failure && lines) widgetLines.push(lines[0]);
+      if (!failure && lines) widgetLines.push(...lines);
     }, entry => summaries.push(entry),
       message => progress.push(message), () => clock);
     t.after(() => {
@@ -1137,9 +1137,15 @@ for (const failure of [
       const labels = Array.from({ length: 16 }, (_, i) => "skill-" + i);
       assert.ok(widgetLines.some(line => line.startsWith("execute slice 1: First · ")));
       assert.ok(widgetLines.some(line => line.startsWith("execute slice 2: Second · ")));
-      const observed = widgetLines.filter(line => line.includes("skills: "));
+      const taskRows = [...new Set(widgetLines.filter(line => line.includes("tasks committed")))];
+      assert.deepEqual(taskRows, [
+        "0/1 tasks committed · Next: Task 1 — First task",
+        "1/1 tasks committed",
+        "0/1 tasks committed · Next: Task 2 — Second task",
+      ]);
+      const observed = widgetLines.filter(line => line.startsWith("skills: "));
       assert.deepEqual([...new Set(observed)], labels.map((_, i) =>
-        "simplify · 00:00 | execute 00:02 | skills: " + labels.slice(0, i + 1).join(", ")));
+        "skills: " + labels.slice(0, i + 1).join(", ")));
       const first = path.join(options.root, bundle, "execute-1");
       assert.equal(fs.statSync(path.join(first, "stderr")).size, 16384);
       assert.equal(fs.statSync(path.join(first, "sessions")).mode & 0o777, 0o700);

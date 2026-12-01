@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { activeSlice, attempt, completedTasks, events, paneArgv, validate, preflight, prepareDraft, prune, runDesign, sliceTaskProgress } from "./_runner.ts";
+import { activeSlice, attempt, completedTasks, events, handoff, paneArgv, validate, preflight, prepareDraft, prune, runDesign, sliceTaskProgress } from "./_runner.ts";
 import { stripOuterJsonFence } from "./_draft.ts";
 import { getProfile } from "../_shared/profile.ts";
 
@@ -649,6 +649,17 @@ console.log(JSON.stringify({ type: "agent_settled", aborted: false }));
   assert.deepEqual(JSON.parse(verificationText), { status: "VERIFIED", summary: "ok" });
 });
 
+test("execute handoff requires exact 0600 permissions", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-handoff-mode-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "handoff.json");
+  const payload = { schemaVersion: 1, stage: "execute", summary: "Done", status: "success" };
+  fs.writeFileSync(file, JSON.stringify(payload), { mode: 0o600 });
+  assert.deepEqual(handoff(file, "execute"), payload);
+  fs.chmodSync(file, 0o700);
+  assert.throws(() => handoff(file, "execute"), /Expected 0600 handoff/);
+});
+
 test("prepareDraft stops with DraftError when the drafting child reports blocked", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage-runner-draft-blocked-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -656,6 +667,7 @@ test("prepareDraft stops with DraftError when the drafting child reports blocked
 
   for (const [label, replyObj, expected] of [
     ["structured blocked reason", { blocked: "Could not read diff.patch\nline too long" }, /drafting blocked: Could not read diff\.patch line too long/],
+    ["oversized UTF-8 reason", { blocked: "界" + "😀".repeat(150) }, new RegExp("^Error: drafting blocked: 界" + "😀".repeat(126) + "\\.\\.\\.$")],
     ["blank blocked reason fails closed", { blocked: "   " }, /invalid or oversized title or body/],
     ["mixed blocked and title fails closed", { blocked: "nope", title: "T" }, /invalid or oversized title or body/],
   ] as const) {

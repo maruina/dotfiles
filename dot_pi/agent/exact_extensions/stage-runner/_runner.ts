@@ -288,9 +288,9 @@ export function handoff(file: string, stage: HandoffStage) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const st = fs.fstatSync(fd);
-    if ((stage.startsWith("design-") || stage === "startup-check") && (st.mode & 0o777) !== 0o600) throw Error("Expected 0600 handoff");
+    if ((st.mode & 0o777) !== 0o600) throw Error("Expected 0600 handoff");
     if (st.size > 65536) throw Error("Oversized handoff");
-    if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid?.() || st.mode & 0o077)
+    if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid?.())
       throw Error("Handoff must be a private regular file");
     const buf = Buffer.alloc(65537);
     return validate(buf.subarray(0, fs.readSync(fd, buf)), stage);

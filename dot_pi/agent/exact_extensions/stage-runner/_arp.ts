@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { validateArpFixFindings } from "./_handoff.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -311,23 +312,19 @@ Handoff path: ${JSON.stringify(out)}`;
 }
 
 export function partitionFindingFixes(value: unknown, findings: OpenFinding[]) {
-  if (!Array.isArray(value)) throw Error("Invalid fix findings handoff");
+  const entries = validateArpFixFindings(value);
   const ids = new Map(findings.map((f) => [f.id, f.reviewedSha]));
   const seen = new Set<number>();
   const fixes: FindingFix[] = [];
   const needsOperator: { id: number; reason: string }[] = [];
-  for (const entry of value) {
-    const f = record(entry);
-    if (!positive(f?.id) || !ids.has(f.id)) throw Error("Unknown finding ID in fix handoff");
-    if (seen.has(f.id)) throw Error(`Duplicate finding ${f.id} in fix handoff`);
+  for (const f of entries) {
+    const reviewedSha = ids.get(f.id);
+    if (reviewedSha === undefined) throw Error("Unknown finding ID in fix handoff");
     seen.add(f.id);
-    if (f.disposition === "needs-operator" && text(f.reason)) {
+    if (f.disposition === "needs-operator") {
       needsOperator.push({ id: f.id, reason: f.reason.trim() });
-    } else if (f.disposition === "fixed" && typeof f.fixSha === "string" && fullSha(f.fixSha) &&
-        text(f.changeSummary) && f.changeSummary.length <= 1024) {
-      fixes.push({ id: f.id, reviewedSha: ids.get(f.id)!, fixSha: f.fixSha, changeSummary: f.changeSummary.trim() });
     } else {
-      throw Error(`Invalid fix evidence for finding ${f.id}`);
+      fixes.push({ id: f.id, reviewedSha, fixSha: f.fixSha, changeSummary: f.changeSummary.trim() });
     }
   }
   if (seen.size !== ids.size) throw Error("Missing finding IDs in fix handoff: " + [...ids.keys()].filter((id) => !seen.has(id)).join(", "));

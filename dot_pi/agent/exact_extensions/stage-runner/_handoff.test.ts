@@ -81,6 +81,40 @@ test("submit_stage_handoff registers for design-draft and design-plan env vars",
   }
 });
 
+test("submit_stage_handoff exposes only the flat fields for its stage", () => {
+  for (const [stage, fields] of Object.entries({
+    execute: "summary status blocker",
+    simplify: "summary status blocker",
+    verify: "summary status findings",
+    "startup-check": "summary status head planBlob reason",
+    "arp-fix": "summary findings",
+    "pr-draft": "summary title body blocked",
+    "design-draft": "summary designPath draftCommit",
+    "design-review": "summary status reviewedBlob questions",
+    "design-plan": "summary planPath planCommit",
+  })) {
+    const { parameters } = loadTool({ PI_STAGE_RUNNER_HANDOFF: "/tmp/unused.json", PI_STAGE_RUNNER_STAGE: stage });
+    assert.equal(parameters.type, "object");
+    assert.deepEqual(Object.keys(parameters.properties).sort(), fields.split(" ").sort(), stage);
+    assert.doesNotMatch(JSON.stringify(parameters), /"anyOf"/);
+  }
+});
+
+test("submit_stage_handoff rejects invalid fix evidence before writing", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "sr-fix-handoff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, "handoff.json");
+  const tool = loadTool({ PI_STAGE_RUNNER_HANDOFF: out, PI_STAGE_RUNNER_STAGE: "arp-fix" });
+  const fixed = { id: 1, disposition: "fixed", fixSha: "a".repeat(40), changeSummary: "ok" };
+  for (const findings of [[{ ...fixed, changeSummary: " ".repeat(1023) + "ok" }], [fixed, fixed], [{ ...fixed, fixSha: "a".repeat(64) }]]) {
+    await assert.rejects(() => tool.execute("1", { summary: "Fixed", findings }), /Invalid arp-fix findings|Duplicate finding/);
+    assert.throws(() => statSync(out), { code: "ENOENT" });
+  }
+  await tool.execute("2", { summary: "Fixed", findings: [fixed] });
+  assert.equal(statSync(out).mode & 0o777, 0o600);
+  assert.deepEqual(validateHandoffPayload(JSON.parse(readFileSync(out, "utf8")), "arp-fix").findings, [fixed]);
+});
+
 test("validateHandoffPayload validates arp-fix findings entries", () => {
   const base = { schemaVersion: 1, stage: "arp-fix", summary: "Fixed finding" };
   assert.throws(() => validateHandoffPayload(base, "arp-fix"), /Invalid arp-fix findings/);

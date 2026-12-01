@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import path from "node:path";
 
+import { validateHandoffPayload } from "./_handoff.ts";
 import type { Draft } from "./_publish.ts";
 import { attempt, handoff, privateFile, workExtensions, type Options } from "./_runner.ts";
 
@@ -106,26 +107,27 @@ export async function prepareDraft(
             const data = JSON.parse(stripOuterJsonFence(text));
             if (!data || typeof data !== "object" || Array.isArray(data)) return;
             const keys = Object.keys(data);
-            if (keys.length === 1 && typeof data.blocked === "string" && data.blocked.trim() && !data.blocked.includes("\0")) {
+            if (keys.length === 1 && keys[0] === "blocked") {
+              if (typeof data.blocked !== "string" || data.blocked.includes("\0")) return;
               const reason = data.blocked.replace(/[\r\n]+/g, " ").trim();
-              blocked = Buffer.byteLength(reason) <= 512 ? reason : reason.slice(0, 256) + "...";
-              draft = undefined;
+              if (Buffer.byteLength(reason) > 512) {
+                let bytes = 0;
+                let end = 0;
+                for (const char of reason) {
+                  bytes += Buffer.byteLength(char);
+                  if (bytes > 509) break;
+                  end += char.length;
+                }
+                data.blocked = reason.slice(0, end) + "...";
+              } else {
+                data.blocked = reason;
+              }
+            } else if (keys.length !== 2 || !keys.includes("title") || !keys.includes("body")) {
               return;
             }
-            if (
-              keys.length !== 2 ||
-              typeof data.title !== "string" ||
-              typeof data.body !== "string" ||
-              !data.title.trim() ||
-              !data.body.trim() ||
-              /[\r\n\0]/.test(data.title) ||
-              data.body.includes("\0") ||
-              Buffer.byteLength(data.title) > 256 ||
-              Buffer.byteLength(data.body) > 32768
-            )
-              return;
-            draft = { title: data.title, body: data.body };
-            blocked = undefined;
+            const payload = validateHandoffPayload({ schemaVersion: 1, stage: "pr-draft", summary: "fallback", ...data }, "pr-draft");
+            blocked = typeof payload.blocked === "string" ? payload.blocked : undefined;
+            draft = blocked ? undefined : { title: payload.title as string, body: payload.body as string };
           } catch {
             /* The model did not return a JSON object. */
           }

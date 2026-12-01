@@ -62,6 +62,7 @@ Slice 4:
 | `chezmoi` | `skill-loader` | These are managed Pi source files | Previewed explicit targets without applying them |
 | `diataxis` | `skill-loader` | The README contains operator procedures | Put readiness and recovery instructions next to the actions they support |
 | `write` | `skill-loader` | Update the README, agent instructions, and ledger | Named each check and distinguished local evidence from live validation |
+| `learning-candidates` | `prompt-required` | Typecheck rejected the first `spawnRebase` seam | Recorded the overload constraint with the compiler evidence |
 
 ## Implementation Contract
 ### Components Affected
@@ -348,9 +349,11 @@ Verification: `npm test` passed 455 tests with 4 expected skips. The eight promp
 **Traces to:** All acceptance criteria
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/`, `dot_pi/agent/exact_prompts/`, `dot_pi/agent/exact_scripts/`, `dot_pi/agent/AGENTS.md`
 
-- [ ] Run `cd dot_pi/agent && npm run test:all`; expect unit, integration, typecheck, and smoke suites to pass with 0 failures.
-- [ ] Run `chezmoi --source "$(git rev-parse --show-toplevel)" diff` against each explicit changed target file under `~/.pi/agent/extensions/stage-runner/` (`_lock.ts`, `_plan.ts`, `_child.ts`, `_runner.ts`, `_handoff.ts`, `_startup.ts`, `_draft.ts`, `_design.ts`, `_arp.ts`, `_arp-review.ts`, `_doctor.ts`, `_git.ts`, `_publish.ts`, `index.ts`, `README.md`, `_handoff.test.ts`, `_runner.test.ts`, `_doctor.test.ts`, `_index.test.ts`, `_integration.test.ts`), `~/.pi/agent/prompts/{execute.md,simplify.md,systematic-review.md}`, `~/.pi/agent/scripts/{lifecycle-git.mjs,lifecycle-git.test.mjs,lifecycle-prompts.test.mjs}`, and `~/.pi/agent/AGENTS.md` (not directory targets, which can hide drift) and verify every changed target matches the source edits.
-- [ ] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
+- [x] Run `cd dot_pi/agent && npm run test:all`; expect unit, integration, typecheck, and smoke suites to pass with 0 failures.
+- [x] Run `chezmoi --source "$(git rev-parse --show-toplevel)" diff` against each explicit changed target file under `~/.pi/agent/extensions/stage-runner/` (`_lock.ts`, `_plan.ts`, `_child.ts`, `_runner.ts`, `_handoff.ts`, `_startup.ts`, `_draft.ts`, `_design.ts`, `_arp.ts`, `_arp-review.ts`, `_doctor.ts`, `_git.ts`, `_publish.ts`, `index.ts`, `README.md`, `_handoff.test.ts`, `_runner.test.ts`, `_doctor.test.ts`, `_index.test.ts`, `_integration.test.ts`), `~/.pi/agent/prompts/{execute.md,simplify.md,systematic-review.md}`, `~/.pi/agent/scripts/{lifecycle-git.mjs,lifecycle-git.test.mjs,lifecycle-prompts.test.mjs}`, and `~/.pi/agent/AGENTS.md` (not directory targets, which can hide drift) and verify every changed target matches the source edits.
+- [x] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
+
+Verification: `env -u PI_STAGE_RUNNER_CHILD npm run test:all` passed with 455 unit tests, 4 expected skips, 153 integration tests, and passing typecheck and offline Pi smoke checks. The smoke check uses the installed Pi configuration; the source tests exercise the candidate with fixtures. The 27 explicit targets plus the two changed `_fixtures` targets previewed successfully. `chezmoi cat` matched all 29 source files. `git diff --check origin/main...HEAD` passed. No targets were applied, and no remote writes occurred. Independent verification, live readiness, and live ARP capture and settlement remain pending.
 
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
 
@@ -358,6 +361,8 @@ Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/v
 - 2026-12-01: Managed execute sessions set `PI_STAGE_RUNNER_CHILD`, which suppresses normal extension hooks also exercised by the unit suite. Unset it for the test command, not in the fixtures — evidence: `npm test` failed in verify guard, session-tags, and user-context hook tests; `env -u PI_STAGE_RUNNER_CHILD npm test` passed.
 
 - 2026-12-01: Node loads stage-runner fixtures and tests in strip-only mode. Use an explicit field and constructor assignment for an error that carries detail; a TypeScript constructor parameter property fails before the tests load — evidence: `node --test` rejected `ArpOperatorError` with `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`.
+
+- 2026-12-02: Use the specific subprocess call signature for an injected `spawnRebase` in `_startup.ts`. `typeof spawn` imposes overloads that require non-null streams even though `git rebase` runs with `stdio: "ignore"` — evidence: `npm run typecheck` rejected the fixture's `ChildProcess` until the seam described the single call shape.
 
 ## Post-publication validation
 - **Live `/stage-runner-doctor` and startup confirmation check:** After independent `/verify`, apply only the reviewed target files with `chezmoi --source "$PWD" apply`, restart Pi in a local Rex pane on a feature branch, run `/stage-runner-doctor`, and confirm all checks pass (including `ARP auth` in work profile on a `ddoghq/*` repo). Owner: `@maruina`. Trigger: after `/verify` passes and before first live `/stage-runner` publication run. Check the startup confirmation against the approved target and decline it. Expected evidence: `Stage runner doctor: ready` and confirmation wording for the approved target. Gates: live `/stage-runner` use.

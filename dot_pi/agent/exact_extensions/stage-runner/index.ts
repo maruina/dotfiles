@@ -10,7 +10,7 @@ import stageRunnerHandoff from "./_handoff.ts";
 import { parseArpReviewArgs, runArpReview } from "./_arp-review.ts";
 import { buildDesignBrief, createDesignWorktree, deriveDesignBranch, inspectDesignBranch } from "./_design.ts";
 import { formatDoctorReport, runDoctor } from "./_doctor.ts";
-import { handoff, run, runDesign, type Choice, type Phase, type RunnerEvent } from "./_runner.ts";
+import { handoff, inspectResume, run, runDesign, runResume, type Choice, type Phase, type RunnerEvent } from "./_runner.ts";
 
 export function trackPublishedPr(pi: ExtensionAPI, event: RunnerEvent) {
   if (event.type !== "message" || !event.message.startsWith("Published ")) return;
@@ -92,6 +92,13 @@ export function phaseDisplay(
   }
   return {
     onEvent(event: RunnerEvent) {
+      if (event.type === "run-start" || event.type === "resume-checkpoint" || event.type === "resume-unavailable") {
+        const summary = event.type === "run-start" ? `Run started: ${event.runId}`
+          : event.type === "resume-checkpoint" ? `To resume: /stage-runner-resume ${event.runId}`
+          : `Cannot resume: ${event.reason}`;
+        present(() => append(summary));
+        return;
+      }
       if (event.type === "message") {
         present(() => notify(event.message.replace(/[\x00-\x1f\x7f-\x9f]/g, "?")));
         return;
@@ -223,7 +230,9 @@ export default function stageRunner(pi: ExtensionAPI) {
   }
   const entryType = "stage-runner-progress";
   pi.registerEntryRenderer<string>(entryType, (entry, _options, theme) =>
-    new Text(`${theme.fg("accent", "Stage runner")} — ${entry.data ?? ""}`, 1, 0),
+    new Text(entry.data?.startsWith("To resume: ")
+      ? entry.data
+      : `${theme.fg("accent", "Stage runner")} — ${entry.data ?? ""}`, 1, 0),
   );
   let active: AbortController | undefined, finished: Promise<void> | undefined, shuttingDown = false;
   const progress = (message: string) => {
@@ -265,12 +274,13 @@ export default function stageRunner(pi: ExtensionAPI) {
       ctx.ui.notify(formatDoctorReport(report), report.ok ? "info" : "warning");
     },
   });
-  const command = (kind: "plan" | "design" | "arp"): Parameters<ExtensionAPI["registerCommand"]>[1] => ({
+  const command = (kind: "plan" | "design" | "arp" | "resume"): Parameters<ExtensionAPI["registerCommand"]>[1] => ({
     description: kind === "design" ? "Design interactively, review independently, and plan in this worktree"
       : kind === "arp" ? "Run Agentic Review for an existing PR in the work profile"
+      : kind === "resume" ? "Resume an accepted execute checkpoint: /stage-runner-resume <run-id>"
       : "Verify and publish an unstarted committed plan; check Agentic Review in the work profile",
     handler: async (arg, ctx) => {
-      const design = kind === "design", arp = kind === "arp";
+      const design = kind === "design", arp = kind === "arp", resume = kind === "resume";
       let maxHeads: number | undefined;
       let prUrl: string | undefined;
       if (arp) {
@@ -279,7 +289,7 @@ export default function stageRunner(pi: ExtensionAPI) {
       }
       const designBrief = design ? buildDesignBrief(arg, ctx.sessionManager?.getBranch?.() ?? []) : "";
       if (active || process.env.PI_STAGE_RUNNER_CHILD === "1" || !ctx.hasUI || (!arp && !design && !arg.trim())) {
-        const usage = arp ? "/arp-review [<pr-url>] [--max-heads <N>]" : design ? "/stage-runner-design [brief]" : "/stage-runner <plan-path>";
+        const usage = arp ? "/arp-review [<pr-url>] [--max-heads <N>]" : design ? "/stage-runner-design [brief]" : resume ? "/stage-runner-resume <run-id>" : "/stage-runner <plan-path>";
         ctx.ui.notify(`Use ${usage} in an idle interactive parent session`, "error");
         return;
       }
@@ -298,6 +308,9 @@ export default function stageRunner(pi: ExtensionAPI) {
       let declined = false;
       let outcome = "Run canceled.";
       finished = (async () => {
+        const root = path.join(os.homedir(), ".pi/agent/lifecycle-runs");
+        const resumeArgs = { cwd: ctx.cwd, root, runId: arg.trim() };
+        const checkpoint = resume ? inspectResume(resumeArgs) : undefined;
         if (!arp) await checkRex(pi);
         ctx.ui.setWidget(entryType, tui => {
           terminal = tui.terminal;
@@ -314,7 +327,8 @@ export default function stageRunner(pi: ExtensionAPI) {
             .filter(
               (m) =>
                 stage !== "verify" ||
-                !(design ? [models.execute] : [models.execute, models.simplify]).some((w) => qualifiedId(w.provider, w.id) === qualifiedId(m.provider, m.id)),
+                ![...(checkpoint?.writers ?? []), ...(design ? [models.execute] : [models.execute, models.simplify])
+                  .map(w => qualifiedId(w.provider, w.id))].includes(qualifiedId(m.provider, m.id)),
             );
           if (!available.length) throw Error("No eligible scoped model for " + stage);
           const pick = await ctx.ui.select(
@@ -333,7 +347,7 @@ export default function stageRunner(pi: ExtensionAPI) {
           models[stage] = { provider: model.provider, id: model.id, thinking };
         }
         const shared = {
-          root: path.join(os.homedir(), ".pi/agent/lifecycle-runs"),
+          root,
           signal: controller.signal,
           idleMs: deadline("PI_STAGE_RUNNER_IDLE_MS", 600000),
           wallMs: deadline("PI_STAGE_RUNNER_WALL_MS", 3600000),
@@ -392,22 +406,20 @@ export default function stageRunner(pi: ExtensionAPI) {
           return;
         }
         const plan = path.resolve(ctx.cwd, arg.trim().replace(/^(['"])(.*)\1$/, "$2"));
-        const evidence = await run({
+        const options = {
           ...shared,
-          cwd: path.dirname(plan),
-          plan,
           models,
-          confirm: async (target, signal) => {
+          confirm: async (target: string, signal: AbortSignal) => {
             activity.permission("confirm");
-            const accepted = await ctx.ui.confirm("Start stage runner and publish?", target, { signal });
+            const accepted = await ctx.ui.confirm(resume ? "Resume stage runner and publish?" : "Start stage runner and publish?", target, { signal });
             declined = !accepted;
             return accepted;
           },
-          approve: (changes, signal) => {
+          approve: (changes: string, signal: AbortSignal) => {
             activity.permission("approve");
             return ctx.ui.confirm("Accept recovered writer?", changes, { signal });
           },
-          onEvent: event => {
+          onEvent: (event: RunnerEvent) => {
             trackPublishedPr(pi, event);
             if (event.type === "phase") {
               if (event.phase === "recovery") activity.recovery(event.message);
@@ -418,7 +430,10 @@ export default function stageRunner(pi: ExtensionAPI) {
             }
             display?.onEvent(event);
           },
-        });
+        };
+        const evidence = resume
+          ? await runResume({ ...options, ...resumeArgs })
+          : await run({ ...options, cwd: path.dirname(plan), plan });
         state = "done";
         outcome = "Run complete; evidence " + evidence;
       })()
@@ -442,6 +457,7 @@ export default function stageRunner(pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("stage-runner", command("plan"));
+  pi.registerCommand("stage-runner-resume", command("resume"));
   pi.registerCommand("stage-runner-design", command("design"));
   pi.registerCommand("arp-review", command("arp"));
 }

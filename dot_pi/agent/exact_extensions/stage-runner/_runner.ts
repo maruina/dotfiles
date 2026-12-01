@@ -29,6 +29,9 @@ export type RunnerEvent =
   | { type: "recovery-status"; working: boolean; message: string }
   | { type: "skills"; labels: string[] }
   | { type: "task-progress"; progress: TaskProgress | undefined }
+  | { type: "run-start"; runId: string }
+  | { type: "resume-checkpoint"; runId: string }
+  | { type: "resume-unavailable"; reason: string }
   | { type: "message"; message: string };
 export type Options = {
   cwd: string;
@@ -449,13 +452,15 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
   }
 }
 
-export function prune(root: string) {
+export function prune(root: string, preserve?: string) {
   const completed = fs
     .readdirSync(root)
     .filter((n) => /^run-\d+-[0-9a-f-]+$/.test(n) && fs.existsSync(path.join(root, n, "completed")))
     .sort()
     .reverse();
-  for (const name of completed.slice(100)) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+  for (const name of completed.slice(100)) {
+    if (name !== preserve) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+  }
 }
 
 export function paneArgv(o: Pick<Options, "env" | "prefix">, model: Choice, args: string[], managed: Record<string, string> = {}) {
@@ -466,7 +471,7 @@ export function paneArgv(o: Pick<Options, "env" | "prefix">, model: Choice, args
     ...(o.prefix ?? [process.argv[1]]), "--provider", model.provider, "--model", model.id, "--thinking", model.thinking, ...args];
 }
 
-export function acquireRun(o: Pick<Options, "cwd" | "root" | "signal">) {
+export function acquireRun(o: Pick<Options, "cwd" | "root" | "signal">, preserve?: string) {
   const { cwd } = o;
   o.signal.throwIfAborted();
   fs.mkdirSync(o.root, { recursive: true, mode: 0o700 });
@@ -474,7 +479,7 @@ export function acquireRun(o: Pick<Options, "cwd" | "root" | "signal">) {
     stat = fs.statSync(root);
   if (root === cwd || root.startsWith(cwd + path.sep) || stat.mode & 0o077 || stat.uid !== process.getuid?.())
     throw Error("Run root must be private and outside Git");
-  const lock = path.join(root, "lock-" + createHash("sha256").update(cwd).digest("hex"));
+  const lock = lockPath(root, cwd);
   const dir = path.join(root, "run-" + Date.now() + "-" + randomUUID());
   privateFile(lock, JSON.stringify({ pid: process.pid, dir, cwd }));
   const owned = fs.statSync(lock);
@@ -492,7 +497,7 @@ export function acquireRun(o: Pick<Options, "cwd" | "root" | "signal">) {
   };
   const complete = (message: string) => {
     privateFile(path.join(dir, "completed"), message);
-    prune(root);
+    prune(root, preserve);
   };
   const failure = (error: unknown, detail = "") => {
     if (!uncertain && fs.existsSync(dir) && !fs.existsSync(path.join(dir, "completed"))) complete(safe(String(error)));
@@ -518,10 +523,163 @@ export function acquireRun(o: Pick<Options, "cwd" | "root" | "signal">) {
   return { dir, signal, owner, ownsLock, complete, failure, release, markUncertain: () => { uncertain = true; } };
 }
 
+type ResumeInput = Pick<Options, "cwd" | "root" | "env"> & { runId: string };
+const runIdPattern = /^run-\d{1,16}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const objectId = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+const lockPath = (root: string, cwd: string) => path.join(root, "lock-" + createHash("sha256").update(cwd).digest("hex"));
+
+function evidenceStat(file: string): fs.Stats | undefined {
+  try { return fs.lstatSync(file); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function privateDirectory(dir: string) {
+  const stat = evidenceStat(dir);
+  if (!stat?.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077)
+    throw Error("Expected a private run directory: " + path.basename(dir));
+}
+
+function evidence(file: string): Record<string, unknown> {
+  const name = path.basename(file);
+  // Check the open file, not just its pathname, and bound the read even if it grows.
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    const bytes = Buffer.alloc(65537);
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || stat.size >= bytes.length)
+      throw Error("Invalid private evidence: " + name);
+    const length = fs.readSync(fd, bytes);
+    if (length !== stat.size) throw Error("Evidence changed: " + name);
+    const data: unknown = JSON.parse(decode(bytes.subarray(0, length)));
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw Error("Invalid evidence: " + name);
+    return data as Record<string, unknown>;
+  } finally { fs.closeSync(fd); }
+}
+
+function sliceBoundary(plan: string) {
+  const active = activeSlice(plan);
+  let inSlice = false, later = false, completed = false;
+  for (const line of unfencedLines(plan)) {
+    if (/^## /.test(line)) inSlice = false;
+    if (/^### Slice\b/.test(line)) {
+      const number = Number(/^### Slice (\d+):\s*\S/.exec(line)?.[1]);
+      if (!Number.isSafeInteger(number) || number <= 0) return false;
+      inSlice = true;
+      if (number === active?.number) later = true;
+    }
+    if (/^\s*\*\*In progress\b/i.test(line) ||
+        (/^\s*\*\*Execution writer\b/i.test(line) && (!inSlice || later))) return false;
+    if (/^\s*- \[[^ ]\] /.test(line)) {
+      if (!inSlice || later || !/^\s*- \[[xX]\] /.test(line)) return false;
+      completed = true;
+    }
+    if (/^\s*- \[ \] /.test(line) && (!inSlice || !later)) return false;
+  }
+  return completed && later;
+}
+
+export function inspectResume(o: ResumeInput) {
+  return readCheckpoint(o);
+}
+
+function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: true }) {
+  if (!runIdPattern.test(o.runId))
+    throw Error("Expected one generated run ID: /stage-runner-resume <run-id>");
+  if ((o.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1") throw Error("Nested stage-runner is not allowed");
+  const git = createGitRunner(o.cwd, o.env);
+  const cwd = fs.realpathSync(git("rev-parse", "--show-toplevel"));
+  privateDirectory(o.root);
+  const root = fs.realpathSync(o.root);
+  if (root === cwd || root.startsWith(cwd + path.sep)) throw Error("Run root must be outside Git");
+  if (lock ? !lock.owns() : evidenceStat(lockPath(root, cwd))) throw Error("Worktree lock is active or uncertain; inspect it before resuming");
+  const dir = path.join(root, o.runId);
+  privateDirectory(dir);
+  // The live runner checks its own new checkpoint before the completion marker can exist.
+  if (!lock?.active) {
+    const completed = evidenceStat(path.join(dir, "completed"));
+    if (!completed?.isFile() || completed.uid !== process.getuid?.() || completed.mode & 0o077 || completed.size > 65536)
+      throw Error("Source run has no private completion marker; inspect its state before resuming");
+  }
+  const metadata = path.join(dir, "run.json");
+  if (!evidenceStat(metadata)) throw Error("Source run has no recorded execute plan");
+  const info = evidence(metadata);
+  const { plan, blob, originalHead, pinnedBase } = info;
+  const branch = git("symbolic-ref", "--short", "HEAD");
+  if (["main", "master", resolveOriginDefaultBranch(git)].includes(branch)) throw Error("Choose the original feature branch");
+  const target = info.target as Record<string, unknown> | undefined;
+  if (!objectId(info.base) || !objectId(blob) || !objectId(originalHead) || !target || target.branch !== branch ||
+      typeof plan !== "string" || /[\r\n\0]/.test(plan) || !path.isAbsolute(plan)) throw Error("Invalid execute run or feature branch");
+  const rel = path.relative(cwd, plan);
+  if (rel.startsWith("../") || !/(^|\/)plans\/[^/]+\/plan\.md$/.test(rel) || fs.realpathSync(plan) !== plan)
+    throw Error("Resume from the original worktree and committed plan");
+  assertCleanBranch(git, branch);
+  const head = git("rev-parse", "HEAD");
+  const ancestor = (older: string, newer: string) => git("merge-base", older, newer) === older;
+  let base = info.base;
+  const startup = path.join(dir, "startup.json");
+  const rebased = evidenceStat(startup);
+  if (evidenceStat(path.join(dir, "startup-stop.json"))) throw Error("Source startup stopped; inspect its evidence");
+  if (info.resumedFrom !== undefined) {
+    if (typeof info.resumedFrom !== "string" || !runIdPattern.test(info.resumedFrom) || info.resumedFrom === o.runId ||
+        rebased || !ancestor(base, originalHead)) throw Error("Invalid resumed baseline");
+  } else {
+    if (base !== originalHead || !objectId(pinnedBase)) throw Error("Missing original startup baseline");
+    if (rebased) {
+      const record = evidence(startup);
+      const verdict = validateHandoffPayload(record.verdict, "startup-check");
+      if (!objectId(record.base) || verdict.status !== "fits" || verdict.head !== record.base || verdict.planBlob !== blob ||
+          !ancestor(pinnedBase, record.base)) throw Error("Invalid startup rebase baseline");
+      base = record.base;
+    } else if (!ancestor(pinnedBase, base)) throw Error("Missing validated startup rebase baseline");
+  }
+  if (git("rev-parse", `${base}:${rel}`) !== blob || !ancestor(base, head)) throw Error("Resume baseline does not match the plan or candidate");
+  const attempts: { number: number; name: string }[] = [];
+  const entries = fs.opendirSync(dir);
+  try {
+    for (let count = 0;; count++) {
+      const entry = entries.readSync();
+      if (!entry) break;
+      // deliberate: Run bundles have few top-level entries. Use a checkpoint manifest if a future runner needs more.
+      if (count >= 128) throw Error("Too many run evidence entries");
+      if (/^(?:simplify-|verify-|arp-|design-|published$|draft$)/.test(entry.name)) throw Error("Source run progressed beyond execute");
+      if (/^execute-/.test(entry.name)) {
+        const match = /^execute-([1-9]\d{0,5})$/.exec(entry.name);
+        if (!match || !entry.isDirectory()) throw Error("Invalid execute attempt directory");
+        attempts.push({ number: Number(match[1]), name: entry.name });
+      }
+    }
+  } finally { entries.closeSync(); }
+  for (const { name } of attempts.sort((a, b) => b.number - a.number)) {
+    const attemptDir = path.join(dir, name);
+    privateDirectory(attemptDir);
+    const accepted = path.join(attemptDir, "accepted.json");
+    if (!evidenceStat(accepted)) continue;
+    const checkpoint = evidence(accepted);
+    const { writers } = checkpoint;
+    if (checkpoint.status !== "success" || !["validated handoff", "operator acceptance"].includes(String(checkpoint.evidence)) ||
+        !objectId(checkpoint.head) || !Array.isArray(writers) || !writers.length || writers.length > 128 ||
+        !writers.every((writer): writer is string => typeof writer === "string" && /^[^/\s\x00-\x1f]+\/[^\s\x00-\x1f]+$/.test(writer)))
+      throw Error("Invalid accepted execute checkpoint");
+    if (checkpoint.head !== head || head === base || (info.resumedFrom !== undefined && (head === originalHead || !ancestor(originalHead, head))))
+      throw Error("HEAD is not the accepted execute checkpoint; inspect the worktree");
+    const checkpointBlob = git("rev-parse", `${head}:${rel}`);
+    const initial = git("show", checkpointBlob);
+    if (!sliceBoundary(initial) || !activeSlice(git("show", blob))) throw Error("Accepted execute checkpoint is not a clean slice boundary with work remaining");
+    return { plan, head, base, blob, checkpointBlob, writers, branch };
+  }
+  throw Error("No accepted execute checkpoint in source run");
+}
+
 export const run = (o: Options) => supervise(o);
+export const runResume = async (o: Omit<Options, "plan"> & { runId: string }) => {
+  const resume = inspectResume(o);
+  return supervise({ ...o, plan: resume.plan }, { input: o, checkpoint: resume });
+};
 export const runDesign = (o: DesignOptions) => supervise(o);
 
-async function supervise(o: Options | DesignOptions) {
+async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInput; checkpoint: ReturnType<typeof inspectResume> }) {
   const git = createGitRunner(o.cwd, o.env);
   const cwd = fs.realpathSync(git("rev-parse", "--show-toplevel")),
     plan = "plan" in o ? fs.realpathSync(path.resolve(o.cwd, o.plan)) : cwd,
@@ -538,19 +696,23 @@ async function supervise(o: Options | DesignOptions) {
   const clean = () => assertCleanBranch(git, branch);
   clean();
   const originalHead = git("rev-parse", "HEAD"),
-    blob = "plan" in o ? git("rev-parse", originalHead + ":" + rel) : "",
-    initial = blob ? git("show", blob) : "";
+    checkpointBlob = "plan" in o ? git("rev-parse", originalHead + ":" + rel) : "",
+    blob = resume?.checkpoint.blob ?? checkpointBlob,
+    initial = checkpointBlob ? git("show", checkpointBlob) : "";
   let base = originalHead;
   if ("brief" in o) {
     if (env.PI_STAGE_RUNNER_CHILD === "1" || !o.brief.trim() || id(o.author) === id(o.reviewer)) throw Error("Expected an independent reviewer in an interactive parent");
-  } else preflight(
+  } else if (!resume) preflight(
     initial,
     [id(o.models.execute), id(o.models.simplify), id(o.models.verify)],
     (o.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1",
   );
-  const { dir, signal, owner, ownsLock, complete, failure, release, markUncertain } = acquireRun(o);
+  const { dir, signal, owner, ownsLock, complete, failure, release, markUncertain } = acquireRun(o, resume?.input.runId);
+  const runId = path.basename(dir);
+  let acceptedExecute = false, stopped = false;
   let pending: { head: string; fixes: FindingFix[]; evidence: string } | undefined;
   try {
+    if ("plan" in o) o.onEvent({ type: "run-start", runId });
     clean();
     if (git("rev-parse", "HEAD") !== base) throw Error("HEAD changed during preflight");
     if ("brief" in o) {
@@ -559,7 +721,16 @@ async function supervise(o: Options | DesignOptions) {
       complete("plan committed");
       return dir;
     }
-    const writers = new Set([id(o.models.execute)]);
+    const checkResume = () => {
+      if (!resume) return;
+      const checkpoint = readCheckpoint(resume.input, { owns: ownsLock });
+      if (JSON.stringify(checkpoint) !== JSON.stringify(resume.checkpoint) || checkpoint.head !== originalHead)
+        throw Error("Resume checkpoint changed during preflight");
+    };
+    checkResume();
+    const writers = new Set([...(resume?.checkpoint.writers ?? []), id(o.models.execute)]);
+    if (resume && (writers.has(id(o.models.verify)) || id(o.models.simplify) === id(o.models.verify)))
+      throw Error("Choose an independent verifier who did not write this feature");
     let verifies = 0, slices = 0;
     const now = o.now ?? (() => performance.now());
     const phase = (phase: Exclude<Phase, "recovery">, launch?: number, slice?: PlanSlice) =>
@@ -573,20 +744,29 @@ async function supervise(o: Options | DesignOptions) {
     let reviewedHeads = 0;
     const arpCall = o.arpCall ?? createDirectArpCaller({ env });
     let priorPublication: Awaited<ReturnType<typeof publication.publish>> | undefined;
-    let pinnedBase: string;
-    try {
-      pinnedBase = await publication.pinBase(target.base);
-    } catch (error) {
-      throw Error(`Startup pin failed for ${target.base}; original ${originalHead}; no remote write: ${error}`);
+    let pinnedBase: string | undefined;
+    if (!resume) {
+      try {
+        pinnedBase = await publication.pinBase(target.base);
+      } catch (error) {
+        throw Error(`Startup pin failed for ${target.base}; original ${originalHead}; no remote write: ${error}`);
+      }
     }
-    const needsRebase = git("merge-base", pinnedBase, originalHead) !== pinnedBase;
+    const needsRebase = pinnedBase !== undefined && git("merge-base", pinnedBase, originalHead) !== pinnedBase;
     const ancestor = (older: string, newer: string) => {
       try { return git("merge-base", older, newer) === older; }
       catch { return false; }
     };
     if (needsRebase && remoteHead !== "absent" && !ancestor(remoteHead, originalHead))
       throw Error(`Startup rebase stopped: possible remote-only commits at ${remoteHead}, original ${originalHead}, pinned ${pinnedBase}; no remote write`);
-    const decision = `${plan}: pinned ${target.base} at ${pinnedBase}. ` +
+    const checkRemote = (head: string) => {
+      if (resume && head !== "absent" && !ancestor(head, originalHead))
+        throw Error(`Remote feature ref ${head} is not an ancestor of checkpoint ${originalHead}; no remote write`);
+    };
+    checkRemote(remoteHead);
+    const decision = (resume
+      ? `${plan}: resume ${resume.input.runId} at ${originalHead} without rebasing or force-pushing. `
+      : `${plan}: pinned ${target.base} at ${pinnedBase}. `) +
       (needsRebase ? "Rebase and check the plan before slice 1. " : "") +
       (needsRebase && remoteHead !== "absent" ? `If the rebase rewrites the remote head, force-push ${branch} with a lease on ${remoteHead} before slice 1. This changes commit SHAs and can make PR review comments outdated. Cancellation does not undo the push. ` : "") +
       `Verify independently, then push the verified commit to ${target.url} ` +
@@ -594,13 +774,22 @@ async function supervise(o: Options | DesignOptions) {
       `${target.pr ? "reuse " + target.pr : "create a draft PR"}. Profile: ${target.profile}.` +
       (target.review ? " Observe or request one silent review per head. For up to three reviewed heads, fix in-scope findings locally and independently verify and push the fixes before permanently recording them as addressed." : "");
     if (!(await o.confirm(decision, signal)))
-      throw Error(`Publication declined; original ${originalHead}, pinned ${pinnedBase}; no stages started or remote write`);
+      throw Error(`Publication declined; original ${originalHead}${pinnedBase ? `, pinned ${pinnedBase}` : ""}; no stages started or remote write`);
     signal.throwIfAborted();
+    if (resume) {
+      const current = await publication.inspect();
+      if (JSON.stringify(current.target) !== JSON.stringify(target)) throw Error("Publication target changed during confirmation");
+      checkRemote(current.remoteHead);
+      checkResume();
+      base = resume.checkpoint.base;
+    }
     clean();
-    if (git("rev-parse", "HEAD") !== originalHead || git("rev-parse", `HEAD:${rel}`) !== blob)
+    if (git("rev-parse", "HEAD") !== originalHead || git("rev-parse", `HEAD:${rel}`) !== checkpointBlob)
       throw Error("Candidate changed during confirmation");
-    privateFile(path.join(dir, "run.json"), JSON.stringify({ base, blob, plan, models: o.models, target, originalHead, pinnedBase, remoteHead }));
-    if (needsRebase) {
+    privateFile(path.join(dir, "run.json"), JSON.stringify({ base, blob, plan, models: o.models, target, originalHead, pinnedBase, remoteHead,
+      ...(resume && { resumedFrom: resume.input.runId }),
+    }));
+    if (needsRebase && pinnedBase) {
       base = await runStartupRebase({
         o,
         cwd,
@@ -888,6 +1077,16 @@ async function supervise(o: Options | DesignOptions) {
               : "validated handoff",
         }),
       );
+      if (stage === "execute") {
+        acceptedExecute = true;
+        if (remaining.length) {
+          const eligible = (() => {
+            try { readCheckpoint({ ...o, runId }, { owns: ownsLock, active: true }); return true; }
+            catch { return false; } // Stop-time validation reports the refusal if this remains the latest checkpoint.
+          })();
+          if (eligible) o.onEvent({ type: "resume-checkpoint", runId });
+        }
+      }
       if (stage === "verify") {
         phase("publish");
         await priorPublication?.checkHead(signal);
@@ -970,8 +1169,24 @@ async function supervise(o: Options | DesignOptions) {
     complete(target.review ? "VERIFIED; ARP complete" : "VERIFIED");
     return dir;
   } catch (error) {
+    stopped = true;
     throw failure(error, pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "");
   } finally {
-    release();
+    try { release(); }
+    finally {
+      if (stopped && "plan" in o) {
+        const source = !acceptedExecute && resume ? resume.input : { ...o, runId };
+        let event: RunnerEvent;
+        try {
+          const checkpoint = inspectResume(source);
+          if (!acceptedExecute && resume && checkpoint.head !== resume.checkpoint.head)
+            throw Error("Source checkpoint changed; inspect its evidence");
+          event = { type: "resume-checkpoint", runId: source.runId };
+        } catch (error) {
+          event = { type: "resume-unavailable", reason: safe(error instanceof Error ? error.message : String(error)) };
+        }
+        o.onEvent(event);
+      }
+    }
   }
 }

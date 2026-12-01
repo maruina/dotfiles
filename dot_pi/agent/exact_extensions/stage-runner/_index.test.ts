@@ -4,9 +4,64 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildDesignBrief, createDesignWorktree, deriveDesignBranch, inspectDesignBranch, validateFeatureBranchName } from "./_design.ts";
-import stageRunner, { trackPublishedPr } from "./index.ts";
+import stageRunner, { phaseDisplay, trackPublishedPr } from "./index.ts";
+
+test("the checkpoint entry renders after reopening the invoking session", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stage-runner-display-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const session = SessionManager.create(dir, dir);
+  session.appendMessage({ role: "user", content: "Run the plan", timestamp: Date.now() });
+  const runId = "run-123-12345678-1234-4234-8234-123456789abc";
+  const display = phaseDisplay(() => {}, summary => session.appendCustomEntry("stage-runner-progress", summary), () => {});
+  display.onEvent({ type: "run-start", runId });
+  display.onEvent({ type: "resume-checkpoint", runId });
+
+  // Reopen before finish, as the next slice or shutdown might not finish cleanly.
+  const reopened = SessionManager.open(session.getSessionFile()!);
+  display.finish("Run stopped.");
+  let render!: Parameters<ExtensionAPI["registerEntryRenderer"]>[1];
+  stageRunner({
+    registerEntryRenderer(_type: string, renderer: typeof render) { render = renderer; },
+    registerCommand() {},
+    on() {},
+  } as unknown as ExtensionAPI);
+  const theme = { fg: (_color: string, text: string) => text } as Parameters<typeof render>[2];
+  const lines = reopened.getBranch().flatMap(entry => entry.type === "custom"
+    ? render(entry, { expanded: false, keyText: () => "", keyHint: () => "" }, theme)?.render(120) ?? [] : []);
+  assert.ok(lines.some(line => line.includes(`Run started: ${runId}`)));
+  assert.ok(lines.some(line => line.trim() === `To resume: /stage-runner-resume ${runId}`));
+});
+
+test("registers /stage-runner-resume and rejects paths before model selection", async (t) => {
+  const savedChild = process.env.PI_STAGE_RUNNER_CHILD;
+  delete process.env.PI_STAGE_RUNNER_CHILD;
+  t.after(() => {
+    if (savedChild !== undefined) process.env.PI_STAGE_RUNNER_CHILD = savedChild;
+  });
+  type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
+  const commands = new Map<string, Command>();
+  stageRunner({
+    registerEntryRenderer() {},
+    registerCommand(name: string, command: Command) { commands.set(name, command); },
+    appendEntry() {},
+    on() {},
+  } as unknown as ExtensionAPI);
+  const command = commands.get("stage-runner-resume");
+  assert.ok(command);
+  const reason = await new Promise<string>(resolve => {
+    void command.handler("../run-123", {
+      hasUI: true,
+      ui: {
+        notify: resolve,
+        setWidget() {},
+        select: () => assert.fail("Invalid run IDs must not select a model"),
+      },
+    } as unknown as Parameters<Command["handler"]>[1]);
+  });
+  assert.match(reason, /expected one generated run ID/i);
+});
 
 test("registers /arp-review and rejects invalid arguments before model selection", async (t) => {
   const savedChild = process.env.PI_STAGE_RUNNER_CHILD;

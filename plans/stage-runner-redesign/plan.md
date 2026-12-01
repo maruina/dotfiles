@@ -336,9 +336,11 @@ Verification: Focused tests failed for the missing doctor, profile, and signal b
 **Traces to:** Requirement: Operational hardening for rebase abort, doctor checks, profile extensions, and publish secrecy; Requirement: Stage-scoped handoff schema and validation parity
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md`, `AGENTS.md`
 
-- [ ] Inspect `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md`, and root `AGENTS.md` for any stale descriptions of `/stage-runner-doctor`, handoff submission, `/stage-runner-resume`, or `stage-runner` architecture; update affected sections (or record in the ledger why root `AGENTS.md` needs no change). A failing unit test is not practical for prose documentation; validation uses `lifecycle-prompts.test.mjs` and explicit `chezmoi diff`.
-- [ ] Run `cd dot_pi/agent && npm test` (including `lifecycle-prompts.test.mjs`) and `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md`; expect clean prompt tests and only intended diff lines.
-- [ ] Commit with `docs(stage-runner): align README and AGENTS guidance with redesigned runner`.
+- [x] Inspect `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md`, and root `AGENTS.md` for any stale descriptions of `/stage-runner-doctor`, handoff submission, `/stage-runner-resume`, or `stage-runner` architecture; update affected sections (or record in the ledger why root `AGENTS.md` needs no change). A failing unit test is not practical for prose documentation; validation uses `lifecycle-prompts.test.mjs` and explicit `chezmoi diff`.
+- [x] Run `cd dot_pi/agent && npm test` (including `lifecycle-prompts.test.mjs`) and `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md`; expect clean prompt tests and only intended diff lines.
+- [x] Commit with `docs(stage-runner): align README and AGENTS guidance with redesigned runner`.
+
+Verification: `npm test` passed 455 tests with 4 expected skips. The eight prompt contract tests passed again after naming the README explicitly in `dot_pi/agent/AGENTS.md`. The explicit `chezmoi diff` showed only intended feature changes, including the earlier resume and lock guidance. The root `AGENTS.md` already points to the README for the rollout gate and recovery, and its entrypoint and testing rules remain accurate.
 
 ### Task 8: Final verification
 **Delivers:** Full pre-publication verification evidence across unit, integration, typecheck, smoke, and explicit chezmoi diff checks.

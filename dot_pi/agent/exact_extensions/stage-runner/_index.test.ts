@@ -8,6 +8,35 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildDesignBrief, createDesignWorktree, deriveDesignBranch, inspectDesignBranch, validateFeatureBranchName } from "./_design.ts";
 import stageRunner, { trackPublishedPr } from "./index.ts";
 
+test("registers /stage-runner-resume and rejects paths before model selection", async (t) => {
+  const savedChild = process.env.PI_STAGE_RUNNER_CHILD;
+  delete process.env.PI_STAGE_RUNNER_CHILD;
+  t.after(() => {
+    if (savedChild !== undefined) process.env.PI_STAGE_RUNNER_CHILD = savedChild;
+  });
+  type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
+  const commands = new Map<string, Command>();
+  stageRunner({
+    registerEntryRenderer() {},
+    registerCommand(name: string, command: Command) { commands.set(name, command); },
+    appendEntry() {},
+    on() {},
+  } as unknown as ExtensionAPI);
+  const command = commands.get("stage-runner-resume");
+  assert.ok(command);
+  const reason = await new Promise<string>(resolve => {
+    void command.handler("../run-123", {
+      hasUI: true,
+      ui: {
+        notify: resolve,
+        setWidget() {},
+        select: () => assert.fail("Invalid run IDs must not select a model"),
+      },
+    } as unknown as Parameters<Command["handler"]>[1]);
+  });
+  assert.match(reason, /expected one generated run ID/i);
+});
+
 test("registers /arp-review and rejects invalid arguments before model selection", async (t) => {
   const savedChild = process.env.PI_STAGE_RUNNER_CHILD;
   delete process.env.PI_STAGE_RUNNER_CHILD;

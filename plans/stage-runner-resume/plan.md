@@ -19,6 +19,15 @@
 | `learning-lookup` | prompt-required | Advisory planning input | Searched for stage runner, checkpoint, startup rebase, and writer model; no sections matched. |
 | `obsidian-cli` | agent-selected | Read the advisory store | Used a read-only query with the local section filter. |
 
+### Execution
+| Skill | Source | Why loaded | How used |
+|---|---|---|---|
+| `skill-loader` | prompt-required | Execute a committed slice | Selected the skills for the Pi command, tests, and plan ledger. |
+| `codebase-research` | skill-loader | Understand the supervisor and publisher | Traced checkpoint writes, worktree lock ownership, startup rebases, and final publication. |
+| `cli-best-practices` | skill-loader | Add a Pi slash command | Required one run ID, rejected paths before model selection, and disclosed the publication target before execution. |
+| `chezmoi` | skill-loader | Change a managed extension | Edited only the source worktree; did not apply rendered targets. |
+| `write` | skill-loader | Write operator messages and the ledger | Used exact commands and named the condition that prevents resume. |
+
 ## Implementation Contract
 ### Components affected
 | Component | Files | Responsibility | Verification |
@@ -57,12 +66,17 @@ The existing subprocess suite proves selection of the next slice, full-feature b
 **Delivers:** `/stage-runner-resume <run-id>` resumes the clean accepted boundary and preserves whole-feature verification.
 **Blocked by:** None
 **Traces to:** Resume the accepted slice checkpoint
+**Execution writer:** openai/gpt-6.2-sol
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_index.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_integration.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`
 
-- [ ] Add a failing integration case that stops after accepting the first slice, advances the default branch, and resumes with the old run ID. Assert the checkpoint, stage order, GitHub consent and non-force publication, full-feature verifier arguments, and provenance for the earlier writer.
-- [ ] Add focused negative tests for unsafe evidence, Git and model state, and consent, including numeric `execute-<n>` ordering (e.g., `execute-2` vs `execute-10`) and rejecting progressed (`simplify-<n>`, `verify-<n>`, `published`, `startup-stop.json`), design, or ungrouped bundles. Cover a legacy bundle with startup rebase evidence and a repeated resume that preserves the first run's baseline. Use fixture variants or unit tests for independent validation predicates rather than repeating the full publication path.
-- [ ] Implement the command and checkpoint validation. Share the execute loop and normal handoff and publisher checks; preserve the unstarted-plan guard and existing `run.json`, lock, and retention behavior for other commands.
-- [ ] Run the focused stage-runner unit and subprocess tests in `dot_pi/agent`, then run `npm run typecheck`. Commit with `feat(stage-runner): resume accepted execute checkpoints`.
+- [x] Add a failing integration case that stops after accepting the first slice, advances the default branch, and resumes with the old run ID. Assert the checkpoint, stage order, GitHub consent and non-force publication, full-feature verifier arguments, and provenance for the earlier writer.
+- [x] Add focused negative tests for unsafe evidence, Git and model state, and consent, including numeric `execute-<n>` ordering (e.g., `execute-2` vs `execute-10`) and rejecting progressed (`simplify-<n>`, `verify-<n>`, `published`, `startup-stop.json`), design, or ungrouped bundles. Cover a legacy bundle with startup rebase evidence and a repeated resume that preserves the first run's baseline. Use fixture variants or unit tests for independent validation predicates rather than repeating the full publication path.
+- [x] Implement the command and checkpoint validation. Share the execute loop and normal handoff and publisher checks; preserve the unstarted-plan guard and existing `run.json`, lock, and retention behavior for other commands.
+- [x] Run the focused stage-runner unit and subprocess tests in `dot_pi/agent`, then run `npm run typecheck`. Commit with `feat(stage-runner): resume accepted execute checkpoints`.
+
+The first integration test failed before implementation because `_runner.ts` did not export `runResume`. The fixture now confirms that the resumed verifier receives the original baseline, requirements blob, and all writer IDs. Git trace confirms one non-force push. The legacy fixture also tests two successive resumes after a startup rebase.
+
+The unit tests passed (50). The subprocess suite exceeded the 240-second command limit after 136 passes. A filtered run passed the eight remaining cases, including both resume cases. `npm run typecheck` and `git diff --check` passed. The live decline-only validation remains pending.
 
 ### Slice 2: Show the resume command at startup, checkpoint, and stop
 ### Task 2: Report the run ID and the supported recovery action

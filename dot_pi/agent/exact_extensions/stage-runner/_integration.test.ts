@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { phaseDisplay } from "./index.ts";
-import { run } from "./_runner.ts";
+import { run, runResume } from "./_runner.ts";
 for (const [scenario, error] of Object.entries({
   clean: undefined,
   findings: /head 1 of 1.*head limit.*42, 43/i,
@@ -526,8 +526,12 @@ for (const failure of [
   "arp-fix-partial",
   "arp-fix-uncertain",
   "arp-fix-limit",
+  "resume-checkpoint",
+  "resume-legacy-repeat",
 ])
   test("real Git with fixture Pi: " + (failure || "complete"), async (t) => {
+    const resumeCase = failure.startsWith("resume-");
+    const legacy = failure === "resume-legacy-repeat";
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "stage-test-"));
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
     const repo = path.join(temp, "repo"),
@@ -547,8 +551,9 @@ for (const failure of [
     fs.mkdirSync(path.join(repo, "plans/demo"), { recursive: true });
     fs.writeFileSync(
       path.join(repo, "plans/demo/plan.md"),
-      `### Slice 1${failure ? "" : ": First"}\n### Task 1: First task\n` + (failure === "started" ? "- [x]" : "- [ ]") +
-        ` first\n### Slice 2${failure ? "" : ": Second"}\n### Task 2: Second task\n- [ ] second\n`,
+      `### Slice 1${failure && !resumeCase ? "" : ": First"}\n### Task 1: First task\n` + (failure === "started" ? "- [x]" : "- [ ]") +
+        ` first\n### Slice 2${failure && !resumeCase ? "" : ": Second"}\n### Task 2: Second task\n- [ ] second\n` +
+        (legacy ? "### Slice 3: Third\n### Task 3: Third task\n- [ ] third\n" : ""),
     );
     git("add", ".");
     git("commit", "-qm", "plan");
@@ -584,7 +589,7 @@ for (const failure of [
     if (failure === "reuse" || failure === "conflict") fs.writeFileSync(bare + ".pr", "1");
     if (failure === "draft-pr-race" || failure === "classic-protected")
       git("--git-dir=" + bare, "update-ref", "refs/heads/feature", "main");
-    if (failure.startsWith("startup-")) {
+    if (failure.startsWith("startup-") || legacy) {
       const plan = "plans/demo/plan.md";
       git("--git-dir=" + bare, "update-ref", "-d", "refs/heads/feature");
       if (failure === "startup-conflict") {
@@ -743,6 +748,8 @@ for (const failure of [
       now: () => (clock += 1000),
       onEvent: (event: import("./_runner.ts").RunnerEvent) => {
         display.onEvent(event);
+        if (resumeCase && event.type === "phase" && event.phase === "execute" && event.slice?.number === 2)
+          controller.abort();
         assert.deepEqual(summaries, []);
         if (event.type === "phase") {
           assert.equal(event.at, clock);
@@ -810,6 +817,152 @@ for (const failure of [
       display.finish(controller.signal.aborted ? "canceled" : "stopped");
       throw error;
     });
+    if (legacy) {
+      await assert.rejects(result, /abort/i);
+      const [first] = fs.readdirSync(options.root);
+      const firstDir = path.join(options.root, first);
+      const startupFile = path.join(firstDir, "startup.json");
+      const startupBytes = fs.readFileSync(startupFile);
+      const { base, verdict } = JSON.parse(startupBytes.toString());
+      assert.notEqual(base, originalHead);
+      const resumeOptions = { ...options, runId: first, signal: new AbortController().signal,
+        confirm: async () => true, onEvent: () => {},
+      };
+      fs.writeFileSync(startupFile, JSON.stringify({ base, verdict: { ...verdict, head: originalHead } }));
+      await assert.rejects(runResume(resumeOptions), /invalid startup rebase baseline/i);
+      fs.writeFileSync(startupFile, startupBytes);
+      const interrupted = new AbortController();
+      await assert.rejects(runResume({ ...resumeOptions, signal: interrupted.signal,
+        models: { ...options.models, execute: { ...model, id: "middle" } },
+        onEvent: event => {
+          if (event.type === "phase" && event.phase === "execute" && event.slice?.number === 3) interrupted.abort();
+        },
+      }), /abort/i);
+      const [second] = fs.readdirSync(options.root).filter(name => name !== first);
+      const checkpoint = git("-C", cwd, "rev-parse", "HEAD").toString().trim();
+      await runResume({ ...resumeOptions, runId: second,
+        models: { ...options.models, execute: { ...model, id: "last" } },
+      });
+      const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).at(-1));
+      const verify = calls.find(prompt => prompt.startsWith("/verify "));
+      for (const item of [`Feature baseline ${base}`, `requirements plan blob ${verdict.planBlob}`, ...["a", "middle", "last"].map(writer => `--implemented-by 'p/${writer}'`)])
+        assert.ok(verify.includes(item), item);
+      assert.equal(calls.filter(prompt => prompt.startsWith("Startup check:")).length, 1);
+      assert.ok(calls.filter(prompt => prompt.startsWith("/execute ")).at(-1).includes(`current candidate ${checkpoint}`));
+      assert.deepEqual(fs.readFileSync(startupFile), startupBytes);
+      return;
+    }
+    if (resumeCase) {
+      await assert.rejects(result, /abort/i);
+      const [source] = fs.readdirSync(options.root);
+      const accepted = path.join(options.root, source, "execute-1", "accepted.json");
+      const oldEvidence = fs.readFileSync(accepted, "utf8");
+      const checkpoint = JSON.parse(oldEvidence).head;
+      assert.equal(git("-C", cwd, "rev-parse", "HEAD").toString().trim(), checkpoint);
+      git("commit", "--allow-empty", "-qm", "advance main");
+      git("--git-dir=" + bare, "fetch", repo, "refs/heads/main:refs/heads/main");
+      git("--git-dir=" + bare, "fetch", cwd, "HEAD:refs/heads/feature");
+      fs.writeFileSync(bare + ".pr", "1");
+      assert.equal(fs.existsSync(bare + ".pushes"), false);
+      const resumeOptions = { ...options, runId: source, signal: new AbortController().signal,
+        confirm: async () => false, onEvent: () => assert.fail("Started a stage before consent"),
+      };
+      const refused = async (check: RegExp) => {
+        await assert.rejects(runResume(resumeOptions), check);
+        assert.equal(fs.readFileSync(log, "utf8").trim().split("\n").length, 1);
+        assert.equal(fs.existsSync(bare + ".pushes"), false);
+        assert.equal(git("-C", cwd, "rev-parse", "HEAD").toString().trim(), checkpoint);
+      };
+      const sourceDir = path.dirname(path.dirname(accepted));
+      for (const marker of ["simplify-10", "verify-2", "published", "startup-stop.json"]) {
+        const file = path.join(sourceDir, marker);
+        fs.writeFileSync(file, "", { mode: 0o600 });
+        await refused(/progressed|startup stopped/i);
+        fs.unlinkSync(file);
+      }
+      const runFile = path.join(sourceDir, "run.json");
+      const runBytes = fs.readFileSync(runFile);
+      fs.writeFileSync(runFile, JSON.stringify({ cwd, branch: "feature", startCommit: originalHead }));
+      await refused(/invalid execute run/i);
+      fs.writeFileSync(runFile, runBytes);
+      const newer = path.join(sourceDir, "execute-10");
+      fs.mkdirSync(newer, { mode: 0o700 });
+      const newest = path.join(newer, "accepted.json");
+      fs.symlinkSync(accepted, newest);
+      await refused(/accepted\.json/i);
+      fs.unlinkSync(newest);
+      fs.writeFileSync(newest, "{}", { mode: 0o600 });
+      await refused(/invalid accepted execute checkpoint/i);
+      fs.writeFileSync(newest, oldEvidence);
+      const planFile = path.join(cwd, options.plan);
+      const planText = fs.readFileSync(planFile, "utf8");
+      for (const invalid of [planText.replace(/^### Slice .*\n/gm, ""), planText + "- [x] partial work\n",
+        planText + "**In progress**\n", planText + "**Execution writer:** p/a\n"]) {
+        fs.writeFileSync(planFile, invalid);
+        git("-C", cwd, "commit", "-qam", "invalid checkpoint fixture");
+        const invalidHead = git("-C", cwd, "rev-parse", "HEAD").toString().trim();
+        fs.writeFileSync(newest, JSON.stringify({ ...JSON.parse(oldEvidence), head: invalidHead }));
+        await assert.rejects(runResume(resumeOptions), /not a clean slice boundary/i);
+        git("-C", cwd, "reset", "--hard", checkpoint);
+      }
+      fs.writeFileSync(newest, oldEvidence);
+      fs.writeFileSync(path.join(sourceDir, "execute-2", "accepted.json"), JSON.stringify({
+        ...JSON.parse(oldEvidence), head: originalHead,
+      }), { mode: 0o600 });
+      const dirty = path.join(cwd, "dirty");
+      fs.writeFileSync(dirty, "dirty");
+      await refused(/dirty/i);
+      fs.unlinkSync(dirty);
+      await assert.rejects(runResume({ ...resumeOptions, runId: "../" + source }), /run ID/i);
+      await assert.rejects(runResume({ ...resumeOptions, models: { ...options.models,
+        execute: { ...model, id: "next" }, simplify: { ...model, id: "next" }, verify: model,
+      } }), /independent verifier/i);
+      await refused(/declined/i);
+      git("--git-dir=" + bare, "update-ref", "refs/heads/feature", "main");
+      await refused(/remote feature ref.*not an ancestor/i);
+      git("--git-dir=" + bare, "update-ref", "refs/heads/feature", checkpoint);
+      const { acquireRun } = await import("./_runner.ts");
+      const held = acquireRun({ ...resumeOptions, cwd: fs.realpathSync(cwd) });
+      try { await refused(/lock.*active or uncertain/i); }
+      finally { held.release(); }
+      await assert.rejects(runResume({ ...resumeOptions, confirm: async () => {
+        git("--git-dir=" + bare, "update-ref", "refs/heads/feature", "main");
+        return true;
+      } }), /remote feature ref.*not an ancestor/i);
+      git("--git-dir=" + bare, "update-ref", "refs/heads/feature", checkpoint);
+      const resumed: string[] = [];
+      const trace = path.join(temp, "resume-git-trace");
+      await runResume({ ...options, runId: source, signal: new AbortController().signal,
+        env: { ...options.env, GIT_TRACE2_EVENT: trace },
+        models: { ...options.models, execute: { ...model, id: "next" } },
+        confirm: async (target) => {
+          assert.deepEqual(resumed, []);
+          for (const item of [checkpoint, `git@github.com:${owner}/demo.git`, "feature into main", `https://github.com/${owner}/demo/pull/1`, "fixture"])
+            assert.ok(target.includes(item), item);
+          return true;
+        },
+        onEvent: event => {
+          if (event.type === "phase") resumed.push(event.slice ? `${event.phase}:${event.slice.number}` : event.phase);
+        },
+      });
+      assert.deepEqual(resumed, ["execute:2", "simplify", "verify", "publish"]);
+      const calls = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).at(-1));
+      assert.equal(calls.length, 4);
+      assert.ok(calls[1].includes(`current candidate ${checkpoint}`));
+      const blob = git("rev-parse", `${originalHead}:plans/demo/plan.md`).toString().trim();
+      for (const item of [`Feature baseline ${originalHead}`, `requirements plan blob ${blob}`, "--implemented-by 'p/a'", "--implemented-by 'p/next'"])
+        assert.ok(calls[3].includes(item), item);
+      const head = git("-C", cwd, "rev-parse", "HEAD").toString().trim();
+      git("merge-base", "--is-ancestor", checkpoint, head);
+      assert.equal(fs.readFileSync(bare + ".pushes", "utf8").trim(), head);
+      const push = fs.readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line))
+        .filter(event => event.event === "start" && event.argv.includes("push"));
+      assert.equal(push.length, 1);
+      assert.ok(push[0].argv.includes(`${head}:refs/heads/feature`));
+      assert.ok(!push[0].argv.some((arg: string) => /^--force|^-f$|^\+/.test(arg)));
+      assert.equal(fs.readFileSync(accepted, "utf8"), oldEvidence);
+      return;
+    }
     if (failure.startsWith("startup-")) {
       const caseName = failure.slice(8);
       const reason: Record<string, RegExp> = {

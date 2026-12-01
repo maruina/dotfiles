@@ -1,0 +1,94 @@
+# Stage Runner Checkpoint Resume Implementation Plan
+> Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Resume a stopped `/stage-runner` run at the next incomplete slice without repeating accepted work or reducing verification scope.
+**Smallest user-feedback slice:** Resume an existing run by ID from its accepted execute checkpoint and complete the normal verify-and-publish flow.
+**Out of Scope:** Resuming a live run, recovering from inside a slice, resuming simplify, verify, publication, or ARP, automatically choosing a run, and rebasing during resume.
+**Architecture:** The Pi extension accepts a run ID and obtains the resume context from the private lifecycle bundle. The supervisor rechecks that context under its existing worktree lock and continues the normal stage loop with the original verification baseline and writer set. The Pi extension records the copy-paste command in the invoking session transcript.
+**Tech Stack:** Pi extension API, TypeScript with Node.js, Git, and the existing Pi and GitHub subprocess fixtures.
+
+## Skills loaded and used
+| Skill | Source | Why loaded | How used |
+|---|---|---|---|
+| `skill-loader` | prompt-required | Planning entry point | Selected workflow and domain guidance. |
+| `codebase-research` | skill-loader | Existing supervisor and publication boundaries | Traced `run.json`, `startup.json`, `accepted.json`, the worktree lock, and publication. |
+| `cli-best-practices` | skill-loader | Command input and errors | Chose one explicit run ID and actionable errors rather than implicit selection. |
+| `feature-worktree` | skill-loader | Keep the base checkout on `main` | Created the feature worktree from the updated `origin/main`. |
+| `chezmoi` | skill-loader | Managed Pi extension and docs | Kept writes in the source worktree and identified target-file checks. |
+| `write` | skill-loader | Plan and operator messages | Used exact commands and distinguished a checkpoint from a complete run. |
+| `learning-lookup` | prompt-required | Advisory planning input | Searched for stage runner, checkpoint, startup rebase, and writer model; no sections matched. |
+| `obsidian-cli` | agent-selected | Read the advisory store | Used a read-only query with the local section filter. |
+
+## Implementation Contract
+### Components affected
+| Component | Files | Responsibility | Verification |
+|---|---|---|---|
+| Pi command and display | `dot_pi/agent/exact_extensions/stage-runner/index.ts` | Register `/stage-runner-resume <run-id>`, show confirmation, and leave copy-paste commands in the invoking session. | Extension tests capture command registration and transcript output. |
+| Lifecycle supervisor and bundle reader | `dot_pi/agent/exact_extensions/stage-runner/_runner.ts` and a private helper in the same directory if needed | Validate a previous checkpoint and seed the existing execute loop with the correct baseline and writers. | Real Git, fixture Pi, and fixture GitHub tests. |
+| Lifecycle documentation | `dot_pi/agent/exact_extensions/stage-runner/README.md`, `AGENTS.md` | Document invocation, evidence, safety limits, and recovery. | Review against command tests. |
+
+### Key decisions and constraints
+- Accept exactly one generated `run-<timestamp>-<uuid>` ID relative to the configured private run root. The command runs from the original worktree. Check path and file type, ownership, permissions, sizes, and data shape before using the bundle. Do not traverse symlinks or accept an arbitrary path. Inspect only bounded evidence. Reuse the existing private-file and Git mechanisms where possible.
+- Support run bundles written before this feature. The interrupted run already has `run.json`, `execute-1/accepted.json`, a later canceled `execute-2`, and `completed`. For older runs that rebased at startup, `run.json.base` is the pre-rebase value; derive the effective baseline from `startup.json` only when its validated `fits` verdict agrees with the rebased commit and plan blob. Fail closed if the evidence cannot establish the effective baseline. Do not infer acceptance from `handoff.json` or from checkboxes alone.
+- Accept only an inactive run with an accepted execute checkpoint that ends a slice, more execute work remaining, and no evidence that simplify or a later phase started. Use the latest accepted execute record, not the newest attempt directory. Validate the original plan path, feature branch, canonical worktree, and commit ancestry. Check that `HEAD` is exactly the accepted commit and that its committed plan shows the expected boundary. Recheck the clean worktree, exact commit, and publication identity after confirmation under the lock. A changed or dirty worktree needs manual inspection; do not reset it.
+- Keep the accepted commit unchanged even if `main` has advanced. The user confirmed this policy. No startup rebase or force-push on resume. Inspect the current destination and require fresh confirmation of the repository, SSH/GitHub identity, feature branch, base, and PR target. Reject a remote feature ref that is not an ancestor of the candidate. Reuse the normal verification and publication checks; the remote may move after confirmation.
+- Keep `/stage-runner` preflight unchanged for new plans. Resume seeds execution from the committed checkpoint plan but keeps the effective original feature baseline and original requirements blob for verification. Carry all accepted writer IDs forward; the verifier must be distinct from those IDs and the selected implementation and simplification models. Resume must not accept any checkpoint or publish based on an old verification result. Repeated resume must retain original scope and provenance.
+- Use a new private attempt bundle for resumed work; keep old evidence unchanged. Report the active run ID at startup, and persist an actionable resume command immediately when an eligible checkpoint is accepted. If a resumed run stops before its first new checkpoint, point back to the usable source checkpoint. On later interruption, print an eligible command or a specific reason it is not safe. A completed run does not advertise resume.
+
+### Validation and rollout
+The existing subprocess suite can prove selection of the next slice, full-feature baseline and writer provenance, consent, and the absence of Git mutations on a refusal. Use the real Git worktree and the Pi/GitHub fixtures, not a live publication test against the user's active feature. Test the transcript against the existing Pi display seam, including interruption and reload ordering. After independent review and all local checks pass, apply only the changed targets through chezmoi. Do not reload the interrupted session on the user's behalf. Normal source rollback is a revert followed by a targeted apply; it does not change any worktree or old bundle.
+
+## Acceptance criteria
+### Requirement: Resume the accepted slice checkpoint
+- GIVEN an interrupted run with slice 1 accepted, an unaccepted slice 2 attempt, a clean worktree at the checkpoint, and `main` advanced, WHEN the operator invokes the explicit run ID and approves the displayed target, THEN the runner SHALL start slice 2 without changing the accepted commit or forcing a remote update. The final verifier SHALL receive the original baseline and all writer IDs.
+- GIVEN a legacy bundle with a valid startup rebase, WHEN the operator resumes, THEN the final verifier SHALL use the effective rebased verification baseline, not the pre-rebase value saved in `run.json`.
+- GIVEN malformed or missing evidence, a live or uncertain lock, a mismatched or dirty worktree, a partial slice checkpoint, a conflicting verifier, a diverged destination feature ref, or a decline, WHEN the operator tries to resume, THEN the runner SHALL explain the blocker and SHALL NOT start a writer or mutate GitHub.
+
+### Requirement: Make the run ID discoverable without inspecting files
+- GIVEN `/stage-runner` starts a run and accepts an eligible checkpoint, WHEN the operator views the invoking session or its reloaded transcript, THEN Pi SHALL show the ID and the runnable line `To resume: /stage-runner-resume <run-id>`.
+- GIVEN the run stops without a safe checkpoint or completes, WHEN Pi reports the outcome, THEN Pi SHALL NOT advertise an unusable command as a stop action. On failure or cancellation it SHALL identify the blocker when resume is not safe.
+
+## Tasks
+### Slice 1: Resume an interrupted run by ID
+### Task 1: Resume from a validated execute checkpoint
+**Delivers:** `/stage-runner-resume <run-id>` resumes the clean accepted boundary and preserves whole-feature verification.
+**Blocked by:** None
+**Traces to:** Resume the accepted slice checkpoint
+**Files:** `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_startup.ts`, `dot_pi/agent/exact_extensions/stage-runner/_integration.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`
+
+- [ ] Add a failing integration case that stops after accepting the first slice, advances the default branch, and resumes with the old run ID. Assert the checkpoint, stage order, GitHub consent and non-force publication, full-feature verifier arguments, and provenance for the earlier writer.
+- [ ] Add focused negative tests for unsafe evidence, Git and model state, and consent. Cover a legacy bundle with startup rebase evidence and a repeated resume that preserves the first run's baseline. Use fixture variants or unit tests for independent validation predicates rather than repeating the full publication path.
+- [ ] Implement the command and checkpoint validation. Share the execute loop and normal handoff and publisher checks; preserve the unstarted-plan guard and existing `run.json`, lock, and retention behavior for other commands.
+- [ ] Run the focused stage-runner unit and subprocess tests in `dot_pi/agent`, then run `npm run typecheck`. Commit with `feat(stage-runner): resume accepted execute checkpoints`.
+
+### Slice 2: Show the resume command at startup, checkpoint, and stop
+### Task 2: Report the run ID and the supported recovery action
+**Delivers:** Pi shows the active ID and retains the exact resume command across reloads.
+**Blocked by:** Task 1
+**Traces to:** Make the run ID discoverable without inspecting files
+**Files:** `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_integration.test.ts`
+
+- [ ] Add failing tests for the active run ID, durable checkpoint entry before cancel or reload, stop message with an eligible resume command, and stop message without a command when resume is unsafe.
+- [ ] Pass structured run and checkpoint state to the display; do not parse printed prose as lifecycle control. Make eligibility and stop messages agree with the command's safety checks.
+- [ ] Run the focused display and stage-runner subprocess tests. Commit with `feat(stage-runner): print the checkpoint resume command`.
+
+### Task 3: Document how to resume and how to handle a refusal
+**Delivers:** Operator and future-agent instructions for resume and manual fallback.
+**Blocked by:** Task 2
+**Traces to:** Goal and both requirements
+**Files:** `dot_pi/agent/exact_extensions/stage-runner/README.md`, `AGENTS.md`
+
+- [ ] Document where the run ID appears, how to run the command from the original worktree, why an advanced `main` does not trigger a rebase, and when to inspect the old bundle instead of retrying. Keep lifecycle implementation policy in its owning component and add only durable invocation and testing guidance to `AGENTS.md` where it helps.
+- [ ] Check whether prompt contract tests need an update. Update them if an existing lifecycle prompt changes; otherwise keep prompts unchanged. Check the rendered documentation target through chezmoi. Commit documentation with `docs(stage-runner): explain checkpoint resume`.
+
+### Task 4: Final verification
+**Delivers:** Full local evidence before separate independent verification and publication.
+**Blocked by:** Task 3
+**Traces to:** Both requirements and rollout
+**Files:** `dot_pi/agent/exact_scripts/test-runner.mjs`, `dot_pi/agent/exact_extensions/stage-runner/README.md`
+
+- [ ] In `dot_pi/agent`, run `npm ci --ignore-scripts` and `npm run test:all`; expect passing unit, integration, type, and smoke checks. Run `git diff --check` and compare a targeted `chezmoi --source <worktree> diff` with the reviewed source files.
+- [ ] Review the fixture result against both acceptance requirements. Record any untested external behavior and leave the live interrupted worktree and old run bundle untouched. Hand off the clean candidate for independent feature-wide verification.
+
+## Learning candidates
+None recorded during planning.

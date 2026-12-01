@@ -147,7 +147,10 @@ if (!fail && stage === "simplify") {
   end("duplicate");
   for (let i = 1; i <= 16; i++) end(i);
 }
-if (stage === "execute" && process.env.FAIL !== "progress" && !noProgress) completeTask();
+if (stage === "execute" && process.env.FAIL !== "progress" && !noProgress) {
+  completeTask();
+  console.log(JSON.stringify({ type: "turn_end" }));
+}
 if (process.env.FAIL === "dirty") fs.writeFileSync("untracked", "dirty");
 if (
   (failedWriter && !fs.existsSync(process.env.ARGV_LOG + ".once")) ||

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { activeSlice, completedTasks, events, validate, preflight, prepareDraft, prune, runDesign, sliceTaskProgress } from "./_runner.ts";
+import { activeSlice, attempt, completedTasks, events, paneArgv, validate, preflight, prepareDraft, prune, runDesign, sliceTaskProgress } from "./_runner.ts";
 import { stripOuterJsonFence } from "./_draft.ts";
 import { getProfile } from "../_shared/profile.ts";
 
@@ -864,4 +864,57 @@ if (args.includes("whoami")) {
     }
   }
   assert.equal(alive, false, "rex events watcher should be terminated after recovery exits");
+});
+
+test("attempt preserves child umask while tightening saved session JSONL files to 0600", async (t) => {
+  const prevMask = process.umask(0o022);
+  t.after(() => process.umask(prevMask));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "stage-runner-umask-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const cwd = path.join(tmp, "work");
+  const dir = path.join(tmp, "stage");
+  fs.mkdirSync(cwd, { mode: 0o755 });
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const fakePi = path.join(tmp, "fake-pi.mjs");
+  const artifact = path.join(cwd, "built-bin");
+  fs.writeFileSync(
+    fakePi,
+    `import * as fs from "node:fs";
+import path from "node:path";
+const dirIdx = process.argv.indexOf("--session-dir");
+const sessionsDir = process.argv[dirIdx + 1];
+fs.writeFileSync(${JSON.stringify(artifact)}, "#!/bin/sh\\n", { mode: 0o755 });
+const sessionFile = path.join(sessionsDir, "saved.jsonl");
+fs.writeFileSync(
+  sessionFile,
+  JSON.stringify({ type: "session", id: "umask-test", cwd: process.cwd() }) + "\\n" +
+    JSON.stringify({ type: "model_change", provider: "p", modelId: "a" }) + "\\n",
+);
+console.log(JSON.stringify({ type: "session", id: "umask-test" }));
+console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }] } }));
+console.log(JSON.stringify({ type: "agent_settled", aborted: false }));
+`,
+  );
+  const model = { provider: "p", id: "a", thinking: "off" };
+  await attempt(
+    {
+      cwd,
+      executable: process.execPath,
+      prefix: [fakePi],
+      models: { execute: model, simplify: model, verify: model },
+      env: { ...process.env },
+      idleMs: 10000,
+      wallMs: 10000,
+    },
+    "execute",
+    dir,
+    "test",
+    new AbortController().signal,
+  );
+  assert.equal(fs.statSync(artifact).mode & 0o777, 0o755, "child build artifacts should not inherit umask 0077");
+  const sessionsDir = path.join(dir, "sessions");
+  assert.equal(fs.statSync(path.join(sessionsDir, "saved.jsonl")).mode & 0o777, 0o600, "saved session JSONL should be tightened to 0600");
+  assert.deepEqual(sessionInfo(sessionsDir, cwd, "umask-test").models, ["p/a"]);
+  const pane = paneArgv({ env: process.env, prefix: [fakePi] }, model, ["--session-dir", sessionsDir]);
+  assert.equal(pane[2]!.includes("umask"), false, "paneArgv --import should not force umask 0077");
 });

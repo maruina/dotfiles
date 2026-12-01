@@ -23,6 +23,10 @@ export function assertCleanBranch(git: GitRunner, expectedBranch: string): void 
   }
 }
 
+export function isDefaultBranch(branch: string, defaultBranch: string): boolean {
+  return ["main", "master", defaultBranch].includes(branch);
+}
+
 export function resolveOriginDefaultBranch(git: GitRunner, { requireOrigin = false } = {}): string {
   try {
     return git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").replace(/^origin\//, "");

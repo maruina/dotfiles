@@ -7,10 +7,11 @@ import { isWorkGitHubOrg, parseGitHubOwnerRepo, parsePullRequestUrl, routedGhEnv
 
 const execFileAsync = promisify(execFile);
 import { getProfile } from "../_shared/profile.ts";
-import { arpReviewFixPrompt, createDirectArpCaller, partitionFindingFixes, reviewPublished, type FindingFix } from "./_arp.ts";
+import { acceptFixes, anchorFinding, arpReviewFixPrompt, createDirectArpCaller, partitionFindingFixes, reviewPublished, type FindingFix } from "./_arp.ts";
+import { attempt, handoff, type Options, type Phase } from "./_child.ts";
 import { assertCleanBranch, createGitRunner, resolveOriginDefaultBranch, runGit } from "./_git.ts";
+import { acquireRun, privateFile } from "./_lock.ts";
 import { publisher } from "./_publish.ts";
-import { acceptFixes, acquireRun, anchorFinding, attempt, handoff, privateFile, type Options, type Phase } from "./_runner.ts";
 
 const defaultMaxHeads = 5;
 const maxAllowedHeads = 10;

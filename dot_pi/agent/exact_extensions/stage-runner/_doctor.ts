@@ -1,10 +1,9 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import path from "node:path";
 import { promisify } from "node:util";
 import { qualifiedId } from "../_shared/model.ts";
 import { getProfile } from "../_shared/profile.ts";
+import { lockPath, sanitizeControlChars } from "./_lock.ts";
 import { publisher } from "./_publish.ts";
 
 const exec = promisify(execFile);
@@ -39,8 +38,7 @@ export type DoctorInput = {
 };
 
 function sanitize(value: unknown): string {
-  return String(value instanceof Error ? value.message : value)
-    .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+  return sanitizeControlChars(String(value instanceof Error ? value.message : value))
     .trim()
     .slice(0, 240);
 }
@@ -154,9 +152,9 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     } catch {
       // Fall back to the reported top-level path when realpath is unavailable.
     }
-    const lockPath = path.join(input.root, "lock-" + createHash("sha256").update(canonical).digest("hex"));
-    if (exists(lockPath)) {
-      checks.push({ name: "Worktree lock", status: "fail", detail: `Lock file present: ${lockPath}` });
+    const lock = lockPath(input.root, canonical);
+    if (exists(lock)) {
+      checks.push({ name: "Worktree lock", status: "fail", detail: `Lock file present: ${lock}` });
     } else {
       checks.push({ name: "Worktree lock", status: "pass", detail: "No active or retained lock" });
     }

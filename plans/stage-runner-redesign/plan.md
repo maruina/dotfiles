@@ -31,6 +31,15 @@
 | `write` | `skill-loader` | Clarify the plan and align lifecycle guidance | Separated the readiness gate from live ARP validation and stated the writer placement once |
 | `learning-candidates` | `prompt-required` | The managed environment affected test results | Recorded the inherited environment flag and the test evidence |
 
+Slice 2:
+
+| Skill | Source | Why loaded | How used |
+|---|---|---|---|
+| `skill-loader` | `prompt-required` | Select execution guidance | Routed the extraction and ledger update to the applicable skills |
+| `codebase-research` | `skill-loader` | Moving helpers affects stage callers and tests | Traced production references and kept the test-facing `_runner.ts` exports |
+| `chezmoi` | `skill-loader` | The extension modules are managed source files | Kept `index.ts` as the entrypoint and previewed explicit targets without applying them |
+| `write` | `skill-loader` | Update the plan ledger | Recorded the checks and their limits without changing the requirements |
+
 ## Implementation Contract
 ### Components Affected
 | Component | Files | Responsibility | Verification |
@@ -228,17 +237,23 @@ Verification: The first `npm test` inherited `PI_STAGE_RUNNER_CHILD` and skipped
 Verification: The first integration run exposed a design fixture that parsed the removed manual-write instruction. The fixture now reads the managed handoff environment variables. The final run passed 439 unit tests (4 skipped), 151 integration tests, and typecheck with `PI_STAGE_RUNNER_CHILD` unset for the test commands. `chezmoi diff` previewed the three changed prompts and `dot_pi/agent/AGENTS.md`; no targets were applied.
 
 ### Slice 2: Leaf-module extraction & cycle-free imports
+**Execution writer:** openai/gpt-6.2-sol
+
 ### Task 3: Extract `_lock.ts`, `_plan.ts`, and `_child.ts` leaf modules, move ARP helpers to `_arp.ts`, and remove all circular imports
 **Delivers:** Cycle-free dependency graph across `stage-runner/*.ts`, shared `sanitizeControlChars()` and `isDefaultBranch()` helpers, and a static import-cycle guard test covering all import forms.
 **Blocked by:** Task 2
 **Traces to:** Requirement: Cycle-free modular architecture
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/_lock.ts`, `dot_pi/agent/exact_extensions/stage-runner/_plan.ts`, `dot_pi/agent/exact_extensions/stage-runner/_child.ts`, `dot_pi/agent/exact_extensions/stage-runner/_git.ts`, `dot_pi/agent/exact_extensions/stage-runner/_arp.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_startup.ts`, `dot_pi/agent/exact_extensions/stage-runner/_draft.ts`, `dot_pi/agent/exact_extensions/stage-runner/_design.ts`, `dot_pi/agent/exact_extensions/stage-runner/_arp-review.ts`, `dot_pi/agent/exact_extensions/stage-runner/_doctor.ts`, `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`
 
-- [ ] Add a failing unit test in `_runner.test.ts` that scans all non-test `dot_pi/agent/exact_extensions/stage-runner/*.ts` files for relative `./` references in `import`, `import type`, `export ... from`, and inline `import("./...")` expressions and asserts zero strongly connected cycles (confirm it fails on the current circular imports).
-- [ ] Create `_lock.ts` (zero local `./` imports: `acquireRun` typed with `{ cwd: string; root: string; signal: AbortSignal }`, `lockPath`, `prune`, `privateFile`, `evidence`, `evidenceStat`, `privateDirectory`, `safe`, `decode`, `objectId`, `runIdPattern`, and new `sanitizeControlChars()` extracted from `_doctor.ts`'s `sanitize()` while keeping `safe()` unchanged), `_plan.ts` (`unfencedLines`, `unchecked`, `completedTasks`, `activeSlice`, `sliceTaskProgress`, `sliceBoundary`, `preflight`), and `_child.ts` (`DEFAULT_WALL_MS`, `attempt`, `paneArgv`, `workExtensions`, `stageChildExtensions`, `events`, `privatizeSessions`, `WallTimeout`, `handoff`, `validate`, `id`, shared `Choice`/`Phase`/`RunnerEvent`/`Options`/`ReviewCall`/`ReviewClock`/`ArpCall` types — importing only from `_lock.ts`/`_handoff.ts` and never `_arp.ts`). Move `anchorFinding` and `acceptFixes` into `_arp.ts` and re-export `ReviewCall`/`ReviewClock` from `_arp.ts` via `import type` / `export type` from `_child.ts`. Add `isDefaultBranch(branch, defaultBranch)` to `_git.ts` defined as `["main", "master", defaultBranch].includes(branch)`.
-- [ ] Update `_startup.ts`, `_draft.ts`, `_design.ts`, `_arp-review.ts`, `_doctor.ts`, `_arp.ts` (replacing inline `import("./_runner.ts")` with `import type { Options, ReviewCall, ReviewClock, ArpCall } from "./_child.ts"`), `index.ts`, and `_runner.ts` to import only downward from leaf modules. Re-export existing test-facing helpers from `_runner.ts` so existing tests stay compatible without churn.
-- [ ] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect the new cycle-detection test, all unit/integration tests, and typecheck to pass.
-- [ ] Commit with `refactor(stage-runner): extract leaf modules and eliminate circular imports`.
+- [x] Add a failing unit test in `_runner.test.ts` that scans all non-test `dot_pi/agent/exact_extensions/stage-runner/*.ts` files for relative `./` references in `import`, `import type`, `export ... from`, and inline `import("./...")` expressions and asserts zero strongly connected cycles (confirm it fails on the current circular imports).
+- [x] Create `_lock.ts` (zero local `./` imports: `acquireRun` typed with `{ cwd: string; root: string; signal: AbortSignal }`, `lockPath`, `prune`, `privateFile`, `evidence`, `evidenceStat`, `privateDirectory`, `safe`, `decode`, `objectId`, `runIdPattern`, and new `sanitizeControlChars()` extracted from `_doctor.ts`'s `sanitize()` while keeping `safe()` unchanged), `_plan.ts` (`unfencedLines`, `unchecked`, `completedTasks`, `activeSlice`, `sliceTaskProgress`, `sliceBoundary`, `preflight`), and `_child.ts` (`DEFAULT_WALL_MS`, `attempt`, `paneArgv`, `workExtensions`, `stageChildExtensions`, `events`, `privatizeSessions`, `WallTimeout`, `handoff`, `validate`, `id`, shared `Choice`/`Phase`/`RunnerEvent`/`Options`/`ReviewCall`/`ReviewClock`/`ArpCall` types — importing only from `_lock.ts`/`_handoff.ts` and never `_arp.ts`). Move `anchorFinding` and `acceptFixes` into `_arp.ts` and re-export `ReviewCall`/`ReviewClock` from `_arp.ts` via `import type` / `export type` from `_child.ts`. Add `isDefaultBranch(branch, defaultBranch)` to `_git.ts` defined as `["main", "master", defaultBranch].includes(branch)`.
+- [x] Update `_startup.ts`, `_draft.ts`, `_design.ts`, `_arp-review.ts`, `_doctor.ts`, `_arp.ts` (replacing inline `import("./_runner.ts")` with `import type { Options, ReviewCall, ReviewClock, ArpCall } from "./_child.ts"`), `index.ts`, and `_runner.ts` to import only downward from leaf modules. Re-export existing test-facing helpers from `_runner.ts` so existing tests stay compatible without churn.
+- [x] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect the new cycle-detection test, all unit/integration tests, and typecheck to pass.
+- [x] Commit with `refactor(stage-runner): extract leaf modules and eliminate circular imports`.
+
+Verification: The focused cycle test failed on `_arp.ts` → `_runner.ts` → `_arp.ts` before extraction and passed after extraction. With `PI_STAGE_RUNNER_CHILD` unset for the test commands, 440 unit tests passed (4 skipped). The first integration command reached the tool timeout; the full rerun passed all 151 integration tests. Typecheck passed. `chezmoi diff` previewed all 13 changed extension targets, and `chezmoi cat` matched the source for each target without applying it.
+
+Scope: `_child.ts` keeps the existing `qualifiedId()` dependency outside `stage-runner/`. Its only imports within `stage-runner/` are `_handoff.ts` and `_lock.ts`. The extraction does not change the run bundle format or the documented commands. Doctor behavior changes and their documentation remain in Slice 4.
 
 ### Slice 3: Decompose `supervise()`, `index.ts`, and unify the ARP loop
 ### Task 4: Separate `runDesign()` from `supervise()`, decompose stage helpers, and split `index.ts` command handlers

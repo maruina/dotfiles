@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import type { ArpCall, Options, ReviewCall, ReviewClock } from "./_child.ts";
 import { validateArpFixFindings } from "./_handoff.ts";
 
 const execFileAsync = promisify(execFile);
@@ -22,8 +23,7 @@ const ALLOWED_RAW_TOOLS = new Set([
   "agentic_review_resolve_finding",
 ]);
 
-export type ReviewCall = { name: string; input: Record<string, string | number | boolean>; head: string };
-export type ReviewClock = { now: () => number; sleep: (ms: number, signal: AbortSignal) => Promise<void> };
+export type { ReviewCall, ReviewClock } from "./_child.ts";
 const clock: ReviewClock = { now: () => performance.now(), sleep: (ms, signal) => sleep(ms, undefined, { signal }) };
 const fullSha = (value: unknown) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -348,8 +348,8 @@ export type ReviewOptions = {
   signal: AbortSignal;
   clock?: ReviewClock;
   checkHead: (signal: AbortSignal) => Promise<void>;
-  call: (call: ReviewCall, signal: AbortSignal, wallMs: number) => Promise<Record<string, unknown> | undefined>;
-  onEvent: import("./_runner.ts").Options["onEvent"];
+  call: ArpCall;
+  onEvent: Options["onEvent"];
   fixes?: FindingFix[];
   settlementReason: string;
 };
@@ -479,5 +479,45 @@ export async function reviewPublished(o: ReviewOptions): Promise<OpenFinding[]> 
     throw Error(`${o.url} at ${o.head}; ${reason}; last ARP status: ${lastStatus}; ` +
       `${requested ? "one request reserved; do not retry it automatically" : "no request reserved"}` +
       (o.fixes?.length ? `; confirmed IDs: ${settled.join(", ") || "none"}; remaining IDs: ${o.fixes.filter((f) => !settled.includes(f.id)).map((f) => f.id).join(", ") || "none"}` : ""));
+  }
+}
+
+type GitRead = (...args: string[]) => string;
+
+export function anchorFinding(git: GitRead, prev: string, finding: OpenFinding): OpenFinding {
+  const { id, reviewedSha, filePath, startLine, endLine } = finding;
+  if (!filePath || filePath.includes("\0") || path.isAbsolute(filePath) || filePath.split("/").includes(".."))
+    throw Error(`Invalid anchor path for finding ${id}`);
+  git("merge-base", "--is-ancestor", reviewedSha, prev);
+  if (git("cat-file", "-t", `${prev}:${filePath}`) !== "blob") throw Error(`Missing anchor file for finding ${id}`);
+  if (reviewedSha === prev) return finding;
+  // deliberate: Map unchanged lines only. If an edit overlaps the anchor, the operator must re-anchor it.
+  const diff = git("--literal-pathspecs", "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
+    "-U0", reviewedSha, prev, "--", filePath);
+  let delta = 0;
+  const hunks = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)];
+  if (diff && !hunks.length) throw Error(`Cannot re-anchor finding ${id}`);
+  for (const [, start, removed, added] of hunks) {
+    const line = Number(start), count = Number(removed ?? 1);
+    if (!count ? line < startLine : line + count <= startLine) delta += Number(added ?? 1) - count;
+    else if (line <= endLine) throw Error(`Cannot re-anchor finding ${id}: its lines changed`);
+  }
+  return { ...finding, startLine: startLine + delta, endLine: endLine + delta };
+}
+
+export function acceptFixes({ git, prev, candidate, fixes }: {
+  git: GitRead; prev: string; candidate: string; fixes: Iterable<FindingFix>;
+}) {
+  if (candidate === prev) throw Error("Fix did not advance HEAD");
+  const ancestor = (from: string, to: string) => git("merge-base", "--is-ancestor", from, to);
+  ancestor(prev, candidate);
+  for (const { id, fixSha } of fixes) {
+    try {
+      if (fixSha === prev || git("cat-file", "-t", fixSha) !== "commit") throw Error();
+      ancestor(prev, fixSha);
+      ancestor(fixSha, candidate);
+    } catch {
+      throw Error(`Finding ${id} fixing SHA is outside the fix range: ${fixSha}`);
+    }
   }
 }

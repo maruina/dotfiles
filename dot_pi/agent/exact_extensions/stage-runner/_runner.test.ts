@@ -15,6 +15,28 @@ import stageRunner, { phaseDisplay, rexActivity } from "./index.ts";
 import { isRootRecordWorking, parseRecoveryStatusEvent, recovery, sessionInfo } from "./_recovery.ts";
 import { arpTool, createDirectArpCaller, reviewPublished } from "./_arp.ts";
 
+test("stage-runner modules have no import cycles", () => {
+  const dir = import.meta.dirname;
+  const graph = new Map<string, string[]>();
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
+    const source = fs.readFileSync(path.join(dir, file), "utf8");
+    // deliberate: Match local specifiers in this directory's import style. Use a TypeScript parser if that style expands.
+    const references = /(?:^\s*import\s+|\bfrom\s+|\bimport\s*\(\s*)["']\.\/([^"']+\.ts)["']/gm;
+    graph.set(file, [...source.matchAll(references)].map((match) => match[1]));
+  }
+  const visited = new Set<string>();
+  const stack = new Set<string>();
+  const visit = (file: string) => {
+    assert.ok(!stack.has(file), `Import cycle: ${[...stack, file].join(" -> ")}`);
+    if (visited.has(file)) return;
+    stack.add(file);
+    for (const dependency of graph.get(file) ?? []) visit(dependency);
+    stack.delete(file);
+    visited.add(file);
+  };
+  for (const file of graph.keys()) visit(file);
+});
+
 test("ARP review accepts an optional PR URL and bounded head limit", async () => {
   const { parseArpReviewArgs } = await import("./_arp-review.ts");
   const prUrl = "https://github.com/ddoghq/demo/pull/1";

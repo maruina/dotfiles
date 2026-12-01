@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import path from "node:path";
 
 import type { publisher } from "./_publish.ts";
-import { attempt, handoff, privateFile, safe, type Options } from "./_runner.ts";
+import { attempt, handoff, type Options } from "./_child.ts";
+import { privateFile, safe } from "./_lock.ts";
 
 type Publisher = ReturnType<typeof publisher>;
 type PublicationTarget = Awaited<ReturnType<Publisher["inspect"]>>["target"];

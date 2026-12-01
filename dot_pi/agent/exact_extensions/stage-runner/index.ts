@@ -10,7 +10,8 @@ import stageRunnerHandoff from "./_handoff.ts";
 import { parseArpReviewArgs, runArpReview } from "./_arp-review.ts";
 import { buildDesignBrief, createDesignWorktree, deriveDesignBranch, inspectDesignBranch } from "./_design.ts";
 import { formatDoctorReport, runDoctor } from "./_doctor.ts";
-import { handoff, inspectResume, run, runDesign, runResume, type Choice, type Phase, type RunnerEvent } from "./_runner.ts";
+import { handoff, type Choice, type Phase, type RunnerEvent } from "./_child.ts";
+import { inspectResume, run, runDesign, runResume } from "./_runner.ts";
 
 export function trackPublishedPr(pi: ExtensionAPI, event: RunnerEvent) {
   if (event.type !== "message" || !event.message.startsWith("Published ")) return;

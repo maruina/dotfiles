@@ -3,7 +3,8 @@ import path from "node:path";
 
 import { validateHandoffPayload } from "./_handoff.ts";
 import type { Draft } from "./_publish.ts";
-import { attempt, handoff, privateFile, workExtensions, type Options } from "./_runner.ts";
+import { attempt, handoff, workExtensions, type Options } from "./_child.ts";
+import { privateFile } from "./_lock.ts";
 
 export class DraftError extends Error {}
 

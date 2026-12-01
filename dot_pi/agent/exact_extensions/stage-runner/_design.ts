@@ -7,7 +7,8 @@ const execFileAsync = promisify(execFile);
 
 import { createGitRunner, resolveOriginDefaultBranch, type GitRunner } from "./_git.ts";
 import { recovery, sessionInfo } from "./_recovery.ts";
-import { attempt, decode, handoff, id, paneArgv, privateFile, privatizeSessions, prune, type Choice, type Options } from "./_runner.ts";
+import { attempt, handoff, id, paneArgv, privatizeSessions, type Choice, type Options } from "./_child.ts";
+import { decode, privateFile, prune } from "./_lock.ts";
 
 export type DesignOptions = Pick<
   Options,

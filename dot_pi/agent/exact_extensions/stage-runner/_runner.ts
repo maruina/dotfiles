@@ -98,6 +98,28 @@ export function privateFile(file: string, value: string | Buffer): void {
   fs.writeFileSync(file, value, { mode: 0o600, flag: "wx" });
 }
 
+export function privatizeSessions(dir: string): void {
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith(".jsonl")) continue;
+    let fd: number;
+    try {
+      fd = fs.openSync(path.join(dir, name), fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ELOOP") continue;
+      throw error;
+    }
+    try {
+      const st = fs.fstatSync(fd);
+      if (st.isFile() && st.uid === process.getuid?.() && (st.mode & 0o077)) {
+        fs.fchmodSync(fd, 0o600);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+}
+
 function gatewayExtensionPath(env: NodeJS.ProcessEnv): string {
   return path.join(env.HOME ?? "", "go/src/github.com/DataDog/datadog-pi-packages/packages/dd-ai-gateway/extensions/dd-ai-gateway/index.ts");
 }
@@ -297,7 +319,6 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
   if (!resume) fs.mkdirSync(sessions, { mode: 0o700 });
   const m = o.models[stage === "design-review" || stage === "startup-check" ? "verify" : stage === "arp-fix" ? "execute" : stage],
     started = Date.now();
-  // Inherit a private umask for session files that Pi creates without an explicit mode.
   const env: NodeJS.ProcessEnv = { ...(o.env ?? process.env), PI_STAGE_RUNNER_CHILD: "1" };
   delete env.PI_STAGE_RUNNER_HANDOFF;
   delete env.PI_STAGE_RUNNER_STAGE;
@@ -327,37 +348,33 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
       extra.push("--exclude-tools", "write,edit");
     }
   }
-  const mask = process.umask(0o077);
-  const child = (() => {
-    try {
-      return spawn(
-        o.executable ?? "pi",
-        [
-          ...(o.prefix ?? []),
-          "--mode",
-          "json",
-          "--session-dir",
-          sessions,
-          ...(resume ? ["--session", resume.file] : []),
-          "--provider",
-          m.provider,
-          "--model",
-          m.id,
-          "--thinking",
-          m.thinking,
-          ...extra,
-          prompt,
-        ],
-        {
-          cwd: o.cwd,
-          env,
-          stdio: ["ignore", "pipe", "pipe"] as const,
-        },
-      );
-    } finally {
-      process.umask(mask);
-    }
-  })();
+  // Do not force umask 0077 on child Pi processes: their build/container tools (such as go build or
+  // make dev-up) inherit umask and break when artifacts are 0700. Session files live under 0700 dirs
+  // and are tightened to 0600 by privatizeSessions() after the child exits.
+  const child = spawn(
+    o.executable ?? "pi",
+    [
+      ...(o.prefix ?? []),
+      "--mode",
+      "json",
+      "--session-dir",
+      sessions,
+      ...(resume ? ["--session", resume.file] : []),
+      "--provider",
+      m.provider,
+      "--model",
+      m.id,
+      "--thinking",
+      m.thinking,
+      ...extra,
+      prompt,
+    ],
+    {
+      cwd: o.cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"] as const,
+    },
+  );
   const closed = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", resolve);
@@ -444,6 +461,7 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
     clearTimeout(wall);
     clearTimeout(kill);
     signal.removeEventListener("abort", cancel);
+    privatizeSessions(sessions);
     privateFile(path.join(dir, "stderr"), stderr);
     privateFile(
       path.join(dir, "attempt.json"),
@@ -467,7 +485,7 @@ export function paneArgv(o: Pick<Options, "env" | "prefix">, model: Choice, args
   const agentDir = (o.env ?? process.env).PI_CODING_AGENT_DIR;
   const vars = { ...(agentDir ? { PI_CODING_AGENT_DIR: agentDir } : {}), PI_STAGE_RUNNER_CHILD: "1", ...managed };
   return [process.execPath, "--import", "data:text/javascript," + encodeURIComponent(
-    "process.umask(0o077);delete process.env.GH_TOKEN;delete process.env.GITHUB_TOKEN;delete process.env.PI_STAGE_RUNNER_HANDOFF;delete process.env.PI_STAGE_RUNNER_STAGE;delete process.env.PI_DESIGN_STAGE;delete process.env.PI_DESIGN_HANDOFF;delete process.env.PI_DESIGN_INPUT;delete process.env.PI_DESIGN_BRIEF;Object.assign(process.env," + JSON.stringify(vars) + ")"),
+    "delete process.env.GH_TOKEN;delete process.env.GITHUB_TOKEN;delete process.env.PI_STAGE_RUNNER_HANDOFF;delete process.env.PI_STAGE_RUNNER_STAGE;delete process.env.PI_DESIGN_STAGE;delete process.env.PI_DESIGN_HANDOFF;delete process.env.PI_DESIGN_INPUT;delete process.env.PI_DESIGN_BRIEF;Object.assign(process.env," + JSON.stringify(vars) + ")"),
     ...(o.prefix ?? [process.argv[1]]), "--provider", model.provider, "--model", model.id, "--thinking", model.thinking, ...args];
 }
 
@@ -1029,6 +1047,7 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
           onStatus: (working) => o.onEvent({ type: "recovery-status", working, message: recoveryMessage }),
         });
         clean();
+        privatizeSessions(sessions);
         for (const writer of sessionInfo(sessions, cwd, expected).models) {
           if (writer === id(o.models.verify)) throw Error("Recovery used verifier model");
           writers.add(writer);

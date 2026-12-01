@@ -7,7 +7,7 @@ const execFileAsync = promisify(execFile);
 
 import { createGitRunner, resolveOriginDefaultBranch, type GitRunner } from "./_git.ts";
 import { recovery, sessionInfo } from "./_recovery.ts";
-import { attempt, decode, handoff, id, paneArgv, privateFile, prune, type Choice, type Options } from "./_runner.ts";
+import { attempt, decode, handoff, id, paneArgv, privateFile, privatizeSessions, prune, type Choice, type Options } from "./_runner.ts";
 
 export type DesignOptions = Pick<
   Options,
@@ -401,6 +401,7 @@ export async function designStages(
   const readBlob = (rev: string) =>
     execFileSync("git", ["cat-file", "blob", rev], { cwd: o.cwd, env: o.env, timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
   ensure(/^Status: Draft\r?$/.test(decode(readBlob(blob)).split("\n")[1] ?? ""), "Invalid Draft header");
+  privatizeSessions(sessions);
   const author = sessionInfo(sessions, o.cwd);
   ensure(!author.models.includes(id(o.reviewer)), "Author used reviewer model");
   const r = folder("design-review"),

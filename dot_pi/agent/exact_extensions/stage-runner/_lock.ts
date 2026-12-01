@@ -73,7 +73,16 @@ export function acquireRun(o: { cwd: string; root: string; signal: AbortSignal }
     try { throw failure(error); }
     finally { release(); }
   }
-  return { dir, signal, owner, ownsLock, complete, failure, release, markUncertain: () => { uncertain = true; } };
+  return { dir, signal, owner, ownsLock, complete, failure, release, lock, markUncertain: () => { uncertain = true; } };
+}
+
+export function finalizeRun(release: () => void, lock: string, primary?: Error): void {
+  try {
+    release();
+  } catch (error) {
+    if (!primary) throw error;
+    primary.message += `; failed to release lock ${lock}: ${safe(String(error))}`;
+  }
 }
 
 export const runIdPattern = /^run-\d{1,16}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;

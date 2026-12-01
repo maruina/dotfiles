@@ -220,6 +220,22 @@ export function rexActivity(write: (sequence: string) => void) {
   };
 }
 
+type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
+type CommandContext = Parameters<Command>[1];
+
+async function selectModel(ctx: CommandContext, signal: AbortSignal, stage: string, label = stage, excluded: string[] = []): Promise<Choice | undefined> {
+  signal.throwIfAborted();
+  const available = ctx.scopedModels.map(entry => entry.model)
+    .filter(model => !excluded.includes(qualifiedId(model.provider, model.id)));
+  if (!available.length) throw Error("No eligible scoped model for " + stage);
+  const pick = await ctx.ui.select("Select " + label + " model",
+    [...new Set(available.map(model => qualifiedId(model.provider, model.id)))], { signal });
+  if (!pick) return;
+  const model = available.find(model => qualifiedId(model.provider, model.id) === pick)!;
+  const thinking = await ctx.ui.select("Select " + label + " thinking level", [...getSupportedThinkingLevels(model)], { signal });
+  if (thinking) return { provider: model.provider, id: model.id, thinking };
+}
+
 export default function stageRunner(pi: ExtensionAPI) {
   const managedStage = process.env.PI_DESIGN_STAGE, managedFile = process.env.PI_DESIGN_HANDOFF;
   if (process.env.PI_STAGE_RUNNER_CHILD === "1" && managedFile && (managedStage === "design-draft" || managedStage === "design-plan")) {
@@ -275,190 +291,193 @@ export default function stageRunner(pi: ExtensionAPI) {
       ctx.ui.notify(formatDoctorReport(report), report.ok ? "info" : "warning");
     },
   });
-  const command = (kind: "plan" | "design" | "arp" | "resume"): Parameters<ExtensionAPI["registerCommand"]>[1] => ({
-    description: kind === "design" ? "Design interactively, review independently, and plan in this worktree"
-      : kind === "arp" ? "Run Agentic Review for an existing PR in the work profile"
-      : kind === "resume" ? "Resume an accepted execute checkpoint: /stage-runner-resume <run-id>"
-      : "Verify and publish an unstarted committed plan; check Agentic Review in the work profile",
-    handler: async (arg, ctx) => {
-      const design = kind === "design", arp = kind === "arp", resume = kind === "resume";
-      let maxHeads: number | undefined;
-      let prUrl: string | undefined;
-      if (arp) {
-        try { ({ maxHeads, prUrl } = parseArpReviewArgs(arg)); }
-        catch (error) { ctx.ui.notify(String(error), "error"); return; }
-      }
-      const designBrief = design ? buildDesignBrief(arg, ctx.sessionManager?.getBranch?.() ?? []) : "";
-      if (active || process.env.PI_STAGE_RUNNER_CHILD === "1" || !ctx.hasUI || (!arp && !design && !arg.trim())) {
-        const usage = arp ? "/arp-review [<pr-url>] [--max-heads <N>]" : design ? "/stage-runner-design [brief]" : resume ? "/stage-runner-resume <run-id>" : "/stage-runner <plan-path>";
-        ctx.ui.notify(`Use ${usage} in an idle interactive parent session`, "error");
-        return;
-      }
-      if (design && !designBrief) {
-        ctx.ui.notify("Provide a brief or start /stage-runner-design from an existing conversation", "error");
-        return;
-      }
-      const controller = new AbortController();
-      active = controller;
-      if (prUrl) pi.events?.emit("pr-status:track", { url: prUrl });
-      const display = design
-        ? undefined
-        : phaseDisplay(lines => ctx.ui.setWidget(entryType, lines),
-            summary => pi.appendEntry(entryType, summary), message => ctx.ui.notify(message, "info"));
-      let state: "clear" | "done" | "error" = "clear";
-      let declined = false;
-      let outcome = "Run canceled.";
-      finished = (async () => {
-        const root = path.join(os.homedir(), ".pi/agent/lifecycle-runs");
-        const resumeArgs = { cwd: ctx.cwd, root, runId: arg.trim() };
-        const checkpoint = resume ? inspectResume(resumeArgs) : undefined;
-        if (!arp) await checkRex(pi);
-        ctx.ui.setWidget(entryType, tui => {
-          terminal = tui.terminal;
-          return { render: () => [], invalidate() {} };
-        });
-        const branchInfo = design ? inspectDesignBranch(ctx.cwd) : undefined;
-        const models = {} as Record<"execute" | "simplify" | "verify", Choice>;
-        for (const stage of ["execute", "simplify", "verify"] as const) {
-          if ((design && stage === "simplify") || (arp && stage !== "execute")) continue;
-          const label = arp ? "ARP fix" : design ? (stage === "execute" ? "author" : "reviewer") : stage;
-          controller.signal.throwIfAborted();
-          const available = ctx.scopedModels
-            .map((entry) => entry.model)
-            .filter(
-              (m) =>
-                stage !== "verify" ||
-                ![...(checkpoint?.writers ?? []), ...(design ? [models.execute] : [models.execute, models.simplify])
-                  .map(w => qualifiedId(w.provider, w.id))].includes(qualifiedId(m.provider, m.id)),
-            );
-          if (!available.length) throw Error("No eligible scoped model for " + stage);
-          const pick = await ctx.ui.select(
-            "Select " + label + " model",
-            [...new Set(available.map((m) => qualifiedId(m.provider, m.id)))],
-            { signal: controller.signal },
-          );
-          if (!pick) return;
-          const model = available.find((m) => qualifiedId(m.provider, m.id) === pick)!;
-          const thinking = await ctx.ui.select(
-            "Select " + label + " thinking level",
-            [...getSupportedThinkingLevels(model)],
-            { signal: controller.signal },
-          );
-          if (!thinking) return;
-          models[stage] = { provider: model.provider, id: model.id, thinking };
+  const root = path.join(os.homedir(), ".pi/agent/lifecycle-runs");
+  function canStart(ctx: CommandContext, usage: string, validArgument = true) {
+    if (!active && process.env.PI_STAGE_RUNNER_CHILD !== "1" && ctx.hasUI && validArgument) return true;
+    ctx.ui.notify(`Use ${usage} in an idle interactive parent session`, "error");
+    return false;
+  }
+
+  function runExclusive(ctx: CommandContext, displayPhases: boolean, fullErrors: boolean,
+    work: (session: {
+      signal: AbortSignal;
+      startDisplay: () => void;
+      onEvent: (event: RunnerEvent) => void;
+      confirm: (title: string, target: string, signal: AbortSignal, message: string) => Promise<boolean>;
+    }) => Promise<string | undefined>) {
+    const controller = new AbortController();
+    active = controller;
+    const display = displayPhases ? phaseDisplay(lines => ctx.ui.setWidget(entryType, lines),
+      summary => pi.appendEntry(entryType, summary), message => ctx.ui.notify(message, "info")) : undefined;
+    let state: "clear" | "done" | "error" = "clear";
+    let declined = false;
+    let outcome = "Run canceled.";
+    finished = work({
+      signal: controller.signal,
+      startDisplay: () => ctx.ui.setWidget(entryType, tui => {
+        terminal = tui.terminal;
+        return { render: () => [], invalidate() {} };
+      }),
+      confirm: async (title, target, signal, message) => {
+        activity.permission(message);
+        const accepted = await ctx.ui.confirm(title, target, { signal });
+        declined = !accepted;
+        return accepted;
+      },
+      onEvent: event => {
+        trackPublishedPr(pi, event);
+        if (event.type === "phase") {
+          if (event.phase === "recovery") activity.recovery(event.message);
+          else activity.phase(event.phase);
+        } else if (event.type === "recovery-status") {
+          if (event.working) activity.working("Recovery in progress in the Recovery pane");
+          else activity.recovery(event.message);
         }
-        const shared = {
-          root,
-          signal: controller.signal,
-          idleMs: deadline("PI_STAGE_RUNNER_IDLE_MS", 600000),
-          wallMs: deadline("PI_STAGE_RUNNER_WALL_MS", 3600000),
-          notify: (message: string) => ctx.ui.notify(message, "warning"),
-        };
-        if (design) {
-          const designRecoveryMessage = "Resolve design review findings in the Rex pane";
-          const designProgress = (message: string) => {
-            if (message.startsWith("Starting design-draft")) activity.working("design-draft", 15);
-            else if (message.startsWith("Starting design-review")) activity.working("design-review", 50);
-            else if (message.startsWith("Resuming design reviewer")) activity.recovery(designRecoveryMessage);
-            else if (message.startsWith("Starting design-plan")) activity.working("design-plan", 80);
-            progress(message);
-          };
-          let designCwd = ctx.cwd;
-          if (branchInfo?.onDefault) {
-            const branchName = deriveDesignBranch(branchInfo.root, arg, designBrief, pi.getSessionName?.(), branchInfo.defaultBranch);
-            designProgress("Creating feature worktree " + branchName);
-            designCwd = await createDesignWorktree(ctx.cwd, branchName, undefined, undefined, controller.signal);
-            designProgress("Using feature worktree " + designCwd);
-          }
-          designProgress("Run started.");
-          const evidence = await runDesign({
-            ...shared,
-            cwd: designCwd,
-            brief: designBrief,
-            author: models.execute,
-            reviewer: models.verify,
-            progress: designProgress,
-            onRecoveryStatus: (working) => {
-              if (working) activity.working("Design review recovery in progress in the Rex pane");
-              else activity.recovery(designRecoveryMessage);
-            },
-          });
-          state = "done";
-          outcome = "Run complete; evidence " + evidence;
-          return;
-        }
-        if (maxHeads !== undefined) {
-          const evidence = await runArpReview({
-            ...shared, cwd: ctx.cwd, models: { execute: models.execute }, maxHeads, prUrl,
-            confirm: async (target, signal) => {
-              activity.permission("confirm ARP review");
-              const accepted = await ctx.ui.confirm("Start ARP review?", target, { signal });
-              declined = !accepted;
-              return accepted;
-            },
-            onEvent: event => {
-              trackPublishedPr(pi, event);
-              if (event.type === "phase" && event.phase !== "recovery") activity.phase(event.phase);
-              display?.onEvent(event);
-            },
-          });
-          state = "done";
-          outcome = "ARP complete - No issues found; evidence " + evidence;
-          return;
-        }
-        const plan = path.resolve(ctx.cwd, arg.trim().replace(/^(['"])(.*)\1$/, "$2"));
-        const options = {
-          ...shared,
-          models,
-          confirm: async (target: string, signal: AbortSignal) => {
-            activity.permission("confirm");
-            const accepted = await ctx.ui.confirm(resume ? "Resume stage runner and publish?" : "Start stage runner and publish?", target, { signal });
-            declined = !accepted;
-            return accepted;
-          },
-          approve: (changes: string, signal: AbortSignal) => {
-            activity.permission("approve");
-            return ctx.ui.confirm("Accept recovered writer?", changes, { signal });
-          },
-          onEvent: (event: RunnerEvent) => {
-            trackPublishedPr(pi, event);
-            if (event.type === "phase") {
-              if (event.phase === "recovery") activity.recovery(event.message);
-              else activity.phase(event.phase);
-            } else if (event.type === "recovery-status") {
-              if (event.working) activity.working("Recovery in progress in the Recovery pane");
-              else activity.recovery(event.message);
-            }
-            display?.onEvent(event);
-          },
-        };
-        const evidence = resume
-          ? await runResume({ ...options, ...resumeArgs })
-          : await run({ ...options, cwd: path.dirname(plan), plan });
-        state = "done";
-        outcome = "Run complete; evidence " + evidence;
-      })()
-        .catch((e) => {
-          state = controller.signal.aborted || declined ? "clear" : "error";
-          outcome = state === "clear" ? "Run canceled." : "Run stopped. See the error notification for details.";
-          if (shuttingDown) return;
-          const reason = String(e).replace(/[^\x20-\x7e]/g, "?");
-          ctx.ui.notify(arp ? reason : reason.slice(0, 1024), "error");
-        })
-        .finally(() => {
-          active = undefined;
-          activity.end(state, outcome);
-          if (design) {
-            progress(outcome);
-            ctx.ui.setWidget(entryType, undefined);
-          } else {
-            display?.finish(outcome.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"));
-          }
-        });
-    },
+        display?.onEvent(event);
+      },
+    }).then(result => {
+      if (result === undefined) return;
+      state = "done";
+      outcome = result;
+    }).catch(error => {
+      state = controller.signal.aborted || declined ? "clear" : "error";
+      outcome = state === "clear" ? "Run canceled." : "Run stopped. See the error notification for details.";
+      if (shuttingDown) return;
+      const reason = String(error).replace(/[^\x20-\x7e]/g, "?");
+      ctx.ui.notify(fullErrors ? reason : reason.slice(0, 1024), "error");
+    }).finally(() => {
+      active = undefined;
+      activity.end(state, outcome);
+      if (display) display.finish(outcome.replace(/[\x00-\x1f\x7f-\x9f]/g, "?"));
+      else {
+        progress(outcome);
+        ctx.ui.setWidget(entryType, undefined);
+      }
+    });
+  }
+
+  const sharedOptions = (ctx: CommandContext, signal: AbortSignal) => ({
+    root, signal,
+    idleMs: deadline("PI_STAGE_RUNNER_IDLE_MS", 600000),
+    wallMs: deadline("PI_STAGE_RUNNER_WALL_MS", 3600000),
+    notify: (message: string) => ctx.ui.notify(message, "warning"),
   });
-  pi.registerCommand("stage-runner", command("plan"));
-  pi.registerCommand("stage-runner-resume", command("resume"));
-  pi.registerCommand("stage-runner-design", command("design"));
-  pi.registerCommand("arp-review", command("arp"));
+
+  const handleDesignCommand: Command = async (arg, ctx) => {
+    const designBrief = buildDesignBrief(arg, ctx.sessionManager?.getBranch?.() ?? []);
+    if (!canStart(ctx, "/stage-runner-design [brief]")) return;
+    if (!designBrief) {
+      ctx.ui.notify("Provide a brief or start /stage-runner-design from an existing conversation", "error");
+      return;
+    }
+    runExclusive(ctx, false, false, async ({ signal, startDisplay }) => {
+      await checkRex(pi);
+      startDisplay();
+      const branchInfo = inspectDesignBranch(ctx.cwd);
+      const author = await selectModel(ctx, signal, "execute", "author");
+      if (!author) return;
+      const reviewer = await selectModel(ctx, signal, "verify", "reviewer", [qualifiedId(author.provider, author.id)]);
+      if (!reviewer) return;
+      const shared = sharedOptions(ctx, signal);
+      const designRecoveryMessage = "Resolve design review findings in the Rex pane";
+      const designProgress = (message: string) => {
+        if (message.startsWith("Starting design-draft")) activity.working("design-draft", 15);
+        else if (message.startsWith("Starting design-review")) activity.working("design-review", 50);
+        else if (message.startsWith("Resuming design reviewer")) activity.recovery(designRecoveryMessage);
+        else if (message.startsWith("Starting design-plan")) activity.working("design-plan", 80);
+        progress(message);
+      };
+      let designCwd = ctx.cwd;
+      if (branchInfo.onDefault) {
+        const branchName = deriveDesignBranch(branchInfo.root, arg, designBrief, pi.getSessionName?.(), branchInfo.defaultBranch);
+        designProgress("Creating feature worktree " + branchName);
+        designCwd = await createDesignWorktree(ctx.cwd, branchName, undefined, undefined, signal);
+        designProgress("Using feature worktree " + designCwd);
+      }
+      designProgress("Run started.");
+      const evidence = await runDesign({
+        ...shared, cwd: designCwd, brief: designBrief, author, reviewer, progress: designProgress,
+        onRecoveryStatus: (working) => {
+          if (working) activity.working("Design review recovery in progress in the Rex pane");
+          else activity.recovery(designRecoveryMessage);
+        },
+      });
+      return "Run complete; evidence " + evidence;
+    });
+  };
+
+  const handleArpReviewCommand: Command = async (arg, ctx) => {
+    let args: ReturnType<typeof parseArpReviewArgs>;
+    try { args = parseArpReviewArgs(arg); }
+    catch (error) { ctx.ui.notify(String(error), "error"); return; }
+    if (!canStart(ctx, "/arp-review [<pr-url>] [--max-heads <N>]")) return;
+    runExclusive(ctx, true, true, async ({ signal, startDisplay, onEvent, confirm }) => {
+      if (args.prUrl) pi.events?.emit("pr-status:track", { url: args.prUrl });
+      startDisplay();
+      const execute = await selectModel(ctx, signal, "execute", "ARP fix");
+      if (!execute) return;
+      const evidence = await runArpReview({
+        ...sharedOptions(ctx, signal), ...args, cwd: ctx.cwd, models: { execute }, onEvent,
+        confirm: (target, signal) => confirm("Start ARP review?", target, signal, "confirm ARP review"),
+      });
+      return "ARP complete - No issues found; evidence " + evidence;
+    });
+  };
+
+  function runPlanCommand(ctx: CommandContext, title: string, savedWriters: () => string[],
+    supervisePlan: (options: Omit<Parameters<typeof run>[0], "cwd" | "plan">) => Promise<string>) {
+    runExclusive(ctx, true, false, async ({ signal, startDisplay, onEvent, confirm }) => {
+      const writers = savedWriters();
+      await checkRex(pi);
+      startDisplay();
+      const execute = await selectModel(ctx, signal, "execute");
+      if (!execute) return;
+      const simplify = await selectModel(ctx, signal, "simplify");
+      if (!simplify) return;
+      const excluded = [...writers, qualifiedId(execute.provider, execute.id), qualifiedId(simplify.provider, simplify.id)];
+      const verify = await selectModel(ctx, signal, "verify", "verify", excluded);
+      if (!verify) return;
+      const evidence = await supervisePlan({
+        ...sharedOptions(ctx, signal), models: { execute, simplify, verify }, onEvent,
+        confirm: (target, signal) => confirm(title, target, signal, "confirm"),
+        approve: (changes, signal) => {
+          activity.permission("approve");
+          return ctx.ui.confirm("Accept recovered writer?", changes, { signal });
+        },
+      });
+      return "Run complete; evidence " + evidence;
+    });
+  }
+
+  const handlePlanCommand: Command = async (arg, ctx) => {
+    if (!canStart(ctx, "/stage-runner <plan-path>", !!arg.trim())) return;
+    runPlanCommand(ctx, "Start stage runner and publish?", () => [], options => {
+      const plan = path.resolve(ctx.cwd, arg.trim().replace(/^(['"])(.*)\1$/, "$2"));
+      return run({ ...options, cwd: path.dirname(plan), plan });
+    });
+  };
+
+  const handleResumeCommand: Command = async (arg, ctx) => {
+    if (!canStart(ctx, "/stage-runner-resume <run-id>", !!arg.trim())) return;
+    const resume = { cwd: ctx.cwd, root, runId: arg.trim() };
+    runPlanCommand(ctx, "Resume stage runner and publish?", () => inspectResume(resume).writers,
+      options => runResume({ ...options, ...resume }));
+  };
+
+  pi.registerCommand("stage-runner", {
+    description: "Verify and publish an unstarted committed plan; check Agentic Review in the work profile",
+    handler: handlePlanCommand,
+  });
+  pi.registerCommand("stage-runner-resume", {
+    description: "Resume an accepted execute checkpoint: /stage-runner-resume <run-id>",
+    handler: handleResumeCommand,
+  });
+  pi.registerCommand("stage-runner-design", {
+    description: "Design interactively, review independently, and plan in this worktree",
+    handler: handleDesignCommand,
+  });
+  pi.registerCommand("arp-review", {
+    description: "Run Agentic Review for an existing PR in the work profile",
+    handler: handleArpReviewCommand,
+  });
 }

@@ -7,7 +7,7 @@ import { acceptFixes, anchorFinding, createDirectArpCaller, findingFixes, fixPro
 import { attempt, DEFAULT_WALL_MS, handoff, id, paneArgv, privatizeSessions, WallTimeout,
   type Options, type Phase, type RunnerEvent, type Stage } from "./_child.ts";
 import { validateHandoffPayload } from "./_handoff.ts";
-import { acquireRun, evidence, evidenceStat, lockPath, objectId, privateDirectory,
+import { acquireRun, evidence, evidenceStat, finalizeRun, lockPath, objectId, privateDirectory,
   privateFile, runIdPattern, safe } from "./_lock.ts";
 import { activeSlice, completedTasks, preflight, sliceBoundary, sliceTaskProgress, unchecked, unfencedLines, type PlanSlice } from "./_plan.ts";
 import { recovery, sessionInfo } from "./_recovery.ts";
@@ -139,50 +139,76 @@ export const runResume = async (o: Omit<Options, "plan"> & { runId: string }) =>
   const input = { ...o, cwd: resume.cwd };
   return supervise({ ...input, plan: resume.plan }, { input, checkpoint: resume });
 };
-export const runDesign = (o: DesignOptions) => supervise(o);
-
-async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInput; checkpoint: ReturnType<typeof inspectResume> }) {
-  const git = createGitRunner(o.cwd, o.env);
-  const cwd = fs.realpathSync(git("rev-parse", "--show-toplevel")),
-    plan = "plan" in o ? fs.realpathSync(path.resolve(o.cwd, o.plan)) : cwd,
-    rel = path.relative(cwd, plan);
-  const env = { ...(o.env ?? process.env) };
-  delete env.GH_TOKEN;
-  delete env.GITHUB_TOKEN;
-  o = { ...o, env, cwd };
-  if ("plan" in o && (rel.startsWith("../") || !/(^|\/)plans\/[^/]+\/plan\.md$/.test(rel) || /[\r\n\0]/.test(plan)))
-    throw Error("Expected a committed plan inside the worktree");
+function featureBranch(git: ReturnType<typeof createGitRunner>) {
   const branch = git("symbolic-ref", "--short", "HEAD");
   const defaultBranch = resolveOriginDefaultBranch(git);
   if (isDefaultBranch(branch, defaultBranch)) throw Error("Choose a feature branch");
   const clean = () => assertCleanBranch(git, branch);
   clean();
+  return { branch, defaultBranch, clean };
+}
+
+function runnerEnv(source = process.env) {
+  const env = { ...source };
+  delete env.GH_TOKEN;
+  delete env.GITHUB_TOKEN;
+  return env;
+}
+
+export async function runDesign(o: DesignOptions) {
+  const git = createGitRunner(o.cwd, o.env);
+  const cwd = fs.realpathSync(git("rev-parse", "--show-toplevel"));
+  const env = runnerEnv(o.env);
+  const { branch, clean } = featureBranch(git);
+  const base = git("rev-parse", "HEAD");
+  if (env.PI_STAGE_RUNNER_CHILD === "1" || !o.brief.trim() || id(o.author) === id(o.reviewer))
+    throw Error("Expected an independent reviewer in an interactive parent");
+  const { dir, signal, owner, complete, failure, release, lock } = acquireRun({ ...o, cwd });
+  let primary: Error | undefined;
+  try {
+    clean();
+    if (git("rev-parse", "HEAD") !== base) throw Error("HEAD changed during preflight");
+    privateFile(path.join(dir, "run.json"), JSON.stringify({ cwd, branch, startCommit: base, author: o.author, reviewer: o.reviewer }));
+    await designStages({ ...o, env, cwd }, dir, base, git, clean, signal, owner);
+    complete("plan committed");
+    return dir;
+  } catch (error) {
+    primary = failure(error);
+    throw primary;
+  } finally {
+    finalizeRun(release, lock, primary);
+  }
+}
+
+async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: ReturnType<typeof inspectResume> }) {
+  const git = createGitRunner(o.cwd, o.env);
+  const cwd = fs.realpathSync(git("rev-parse", "--show-toplevel")),
+    plan = fs.realpathSync(path.resolve(o.cwd, o.plan)),
+    rel = path.relative(cwd, plan);
+  const env = runnerEnv(o.env);
+  o = { ...o, env, cwd };
+  if (rel.startsWith("../") || !/(^|\/)plans\/[^/]+\/plan\.md$/.test(rel) || /[\r\n\0]/.test(plan))
+    throw Error("Expected a committed plan inside the worktree");
+  const { branch, defaultBranch, clean } = featureBranch(git);
   const originalHead = git("rev-parse", "HEAD"),
-    checkpointBlob = "plan" in o ? git("rev-parse", originalHead + ":" + rel) : "",
+    checkpointBlob = git("rev-parse", originalHead + ":" + rel),
     blob = resume?.checkpoint.blob ?? checkpointBlob,
-    initial = checkpointBlob ? git("show", checkpointBlob) : "";
+    initial = git("show", checkpointBlob);
   let base = originalHead;
-  if ("brief" in o) {
-    if (env.PI_STAGE_RUNNER_CHILD === "1" || !o.brief.trim() || id(o.author) === id(o.reviewer)) throw Error("Expected an independent reviewer in an interactive parent");
-  } else if (!resume) preflight(
+  if (!resume) preflight(
     initial,
     [id(o.models.execute), id(o.models.simplify), id(o.models.verify)],
     (o.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1",
   );
-  const { dir, signal, owner, ownsLock, complete, failure, release, markUncertain } = acquireRun(o, resume?.input.runId);
+  const { dir, signal, owner, ownsLock, complete, failure, release, lock, markUncertain } = acquireRun(o, resume?.input.runId);
   const runId = path.basename(dir);
-  let acceptedExecute = false, stopped = false;
+  let acceptedExecute = false;
+  let primary: Error | undefined;
   let pending: { head: string; fixes: FindingFix[]; evidence: string } | undefined;
   try {
-    if ("plan" in o) o.onEvent({ type: "run-start", runId });
+    o.onEvent({ type: "run-start", runId });
     clean();
     if (git("rev-parse", "HEAD") !== base) throw Error("HEAD changed during preflight");
-    if ("brief" in o) {
-      privateFile(path.join(dir, "run.json"), JSON.stringify({ cwd, branch, startCommit: base, author: o.author, reviewer: o.reviewer }));
-      await designStages(o, dir, base, git, clean, signal, owner);
-      complete("plan committed");
-      return dir;
-    }
     const checkResume = () => {
       if (!resume) return;
       const checkpoint = readCheckpoint(resume.input, { owns: ownsLock });
@@ -274,10 +300,8 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
         markUncertain,
       });
     }
-    let remaining = unchecked(initial),
-      n = 0,
-      stage: Stage = "execute";
-    while (true) {
+    let remaining = unchecked(initial), n = 0;
+    async function runStageAttempt(stage: Stage): Promise<Stage | undefined> {
       signal.throwIfAborted();
       const prev = git("rev-parse", "HEAD"),
         folder = path.join(dir, stage + "-" + ++n);
@@ -351,7 +375,7 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
       let verificationEvidence: string | undefined;
       let executeTimeout: string | undefined;
       let attemptedResume = false;
-      const runAttempt = async () => {
+      async function runWithExecuteAutoResume() {
         const options = { ...o, onTurnEnd };
         try {
           return await attempt(options, stage, folder, prompt, signal, undefined, out);
@@ -392,7 +416,7 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
             throw Error(`${error}; automatic resume ${attemptedResume ? "failed" : "skipped"}: ${resumeError}`);
           }
         }
-      };
+      }
       try {
         try {
           if (stage === "verify") {
@@ -403,7 +427,7 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
               throw Error("git diff --check failed" + (detail ? ": " + safe(detail) : ""));
             }
           }
-          const lastMessage = await runAttempt();
+          const lastMessage = await runWithExecuteAutoResume();
           let h: Record<string, unknown>;
           try {
             h = handoff(out, stage);
@@ -425,6 +449,11 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
           }
         }
       } catch (error) {
+        if (await recoverStage(error)) return "verify";
+        recovered = true;
+      }
+
+      async function recoverStage(error: unknown) {
         signal.throwIfAborted();
         const fresh = stage === "verify";
         if (fresh) {
@@ -492,10 +521,10 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
             path.join(folder, "recovered.json"),
             JSON.stringify({ writers: [...writers], evidence: "fresh writer; verdict required" }),
           );
-          continue;
         }
-        recovered = true;
+        return fresh;
       }
+
       signal.throwIfAborted();
       clean();
       const head = git("rev-parse", "HEAD");
@@ -548,7 +577,10 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
           if (eligible) o.onEvent({ type: "resume-checkpoint", runId });
         }
       }
-      if (stage === "verify") {
+      if (stage === "verify") return publishAndReview();
+      return stage === "execute" && remaining.length ? "execute" : stage === "execute" ? "simplify" : "verify";
+
+      async function publishAndReview(): Promise<"verify" | undefined> {
         phase("publish");
         await priorPublication?.checkHead(signal);
         const checkCandidate = () => {
@@ -572,7 +604,7 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
         if (headDir !== dir) fs.mkdirSync(headDir, { mode: 0o700 });
         privateFile(path.join(headDir, "published"), publishedHead);
         message("Published " + publishedHead);
-        if (!target.review) break;
+        if (!target.review) return;
         approved = { ...approved, pr: published.url };
         priorPublication = published;
         reviewedHeads++;
@@ -589,7 +621,7 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
           call: arpCall,
         });
         pending = undefined;
-        if (!findings.length) break;
+        if (!findings.length) return;
         const open = findings.map((f) => f.id).join(", ");
         message(`Open findings for ${publishedHead}: ${open}`);
         if (reviewedHeads >= 3) throw Error(`${publishedHead}; limit of three reviewed heads; open findings: ${open}`);
@@ -620,22 +652,23 @@ async function supervise(o: Options | DesignOptions, resume?: { input: ResumeInp
             }
           })() });
           pending = { head: candidate, fixes, evidence };
-          continue;
+          return "verify";
         } catch (error) {
           throw Error(`${publishedHead}; open findings: ${open}; ${error}`);
         }
       }
-      stage = stage === "execute" ? (remaining.length ? "execute" : "simplify") : "verify";
     }
+    let stage: Stage | undefined = "execute";
+    while (stage) stage = await runStageAttempt(stage);
     complete(target.review ? "VERIFIED; ARP complete" : "VERIFIED");
     return dir;
   } catch (error) {
-    stopped = true;
-    throw failure(error, pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "");
+    primary = failure(error, pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "");
+    throw primary;
   } finally {
-    try { release(); }
+    try { finalizeRun(release, lock, primary); }
     finally {
-      if (stopped && "plan" in o) {
+      if (primary) {
         const source = !acceptedExecute && resume ? resume.input : { ...o, runId };
         let event: RunnerEvent;
         try {

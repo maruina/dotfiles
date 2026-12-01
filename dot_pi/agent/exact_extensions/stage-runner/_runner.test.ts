@@ -15,6 +15,19 @@ import stageRunner, { phaseDisplay, rexActivity } from "./index.ts";
 import { isRootRecordWorking, parseRecoveryStatusEvent, recovery, sessionInfo } from "./_recovery.ts";
 import { arpTool, createDirectArpCaller, reviewPublished } from "./_arp.ts";
 
+test("lock release failure stops a successful run without masking a failed run", async () => {
+  const { finalizeRun } = await import("./_lock.ts");
+  const lock = "/private/run-root/lock-test";
+  const releaseError = Error("permission denied");
+  const release = () => { throw releaseError; };
+  assert.throws(() => finalizeRun(release, lock), error => error === releaseError);
+
+  const primary = Error("Verifier blocked; evidence /private/run-root/run-test");
+  finalizeRun(release, lock, primary);
+  assert.equal(primary.message,
+    `Verifier blocked; evidence /private/run-root/run-test; failed to release lock ${lock}: Error: permission denied`);
+});
+
 test("stage-runner modules have no import cycles", () => {
   const dir = import.meta.dirname;
   const graph = new Map<string, string[]>();

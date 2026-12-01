@@ -262,12 +262,14 @@ Scope: `_child.ts` keeps the existing `qualifiedId()` dependency outside `stage-
 **Traces to:** Requirement: Cycle-free modular architecture
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_lock.ts`, `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_index.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`
 
-- [ ] Add failing tests in `_runner.test.ts` verifying both `release()` failure paths via a shared `finalizeRun()` / guarded-release helper in `_lock.ts`: on the success path a `release()` error is thrown, and on the error path the `release()` error and lock path are appended to the primary error without masking it.
-- [ ] Separate `runDesign()` in `_runner.ts` so it validates the feature branch, calls `acquireRun()`, writes `run.json`, and calls `designStages()` directly; narrow `supervise()` to `Options` only.
-- [ ] Extract the `while (true)` body in `supervise()` into named helper functions (e.g. `runExecuteWithAutoResume`, `runStageAttempt`, `runRecoveryAndAccept`, `publishAndReview`) and use the guarded `release()` helper in `finally` (throwing on success, appending lock failure detail to the primary error on failure).
-- [ ] Split `index.ts`'s multiplexed `command(kind)` factory into dedicated handlers (`handlePlanCommand`, `handleResumeCommand`, `handleDesignCommand`, `handleArpReviewCommand`) sharing new `runExclusive()` and `selectModel()` helpers; replace `maxHeads !== undefined` branching with explicit per-command wiring.
-- [ ] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all unit, integration, and typecheck checks to pass.
-- [ ] Commit with `refactor(stage-runner): split supervise, runDesign, and index command handlers`.
+- [x] Add failing tests in `_runner.test.ts` verifying both `release()` failure paths via a shared `finalizeRun()` / guarded-release helper in `_lock.ts`: on the success path a `release()` error is thrown, and on the error path the `release()` error and lock path are appended to the primary error without masking it.
+- [x] Separate `runDesign()` in `_runner.ts` so it validates the feature branch, calls `acquireRun()`, writes `run.json`, and calls `designStages()` directly; narrow `supervise()` to `Options` only.
+- [x] Extract the `while (true)` body in `supervise()` into named helper functions (e.g. `runExecuteWithAutoResume`, `runStageAttempt`, `runRecoveryAndAccept`, `publishAndReview`) and use the guarded `release()` helper in `finally` (throwing on success, appending lock failure detail to the primary error on failure).
+- [x] Split `index.ts`'s multiplexed `command(kind)` factory into dedicated handlers (`handlePlanCommand`, `handleResumeCommand`, `handleDesignCommand`, `handleArpReviewCommand`) sharing new `runExclusive()` and `selectModel()` helpers; replace `maxHeads !== undefined` branching with explicit per-command wiring.
+- [x] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all unit, integration, and typecheck checks to pass.
+- [x] Commit with `refactor(stage-runner): split supervise, runDesign, and index command handlers`.
+
+Verification: The focused release test failed before `finalizeRun()` existed and passed after implementation. The first unit run caught plan-path resolution before model selection; the cancellation test passed after restoring the original order. The full unit, integration, and typecheck rerun passed with `PI_STAGE_RUNNER_CHILD` unset for the test commands.
 
 ### Task 5: Unify the ARP fix/review iteration helper across `_runner.ts` and `_arp-review.ts`
 **Delivers:** One shared `runArpFixIteration()` helper in `_arp.ts` used by both `/stage-runner` and `/arp-review`, adopting one consistent check order and routing every `needs-operator` finding ID and reason through `failure(error, detail)` so IDs are never truncated by `safe()`.

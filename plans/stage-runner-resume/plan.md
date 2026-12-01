@@ -28,6 +28,7 @@
 | `chezmoi` | skill-loader | Change a managed extension | Edited only the source worktree; did not apply rendered targets. |
 | `write` | skill-loader | Write operator messages and the ledger | Used exact commands and named the condition that prevents resume. |
 | `diataxis` | skill-loader | Document checkpoint recovery | Added a recovery procedure based on the latest stop message. |
+| `learning-candidates` | prompt-required | Capture a test environment assumption | Recorded why full-suite runs from a stage-runner child need a parent test environment. |
 
 ## Implementation Contract
 ### Components affected
@@ -110,8 +111,12 @@ No lifecycle prompt changed, so the existing prompt contract tests did not need 
 **Traces to:** Both requirements and rollout
 **Files:** `dot_pi/agent/exact_scripts/test-runner.mjs`, `dot_pi/agent/exact_extensions/stage-runner/README.md`
 
-- [ ] In `dot_pi/agent`, run `npm ci --ignore-scripts` and `npm run test:all`; expect passing unit, integration, type, and smoke checks. Run `git diff --check` and compare a targeted `chezmoi --source <worktree> diff` with the reviewed source files.
-- [ ] Review the fixture result against both acceptance requirements. Record any untested external behavior and leave the live interrupted worktree and old run bundle untouched. Hand off the clean candidate for independent feature-wide verification.
+- [x] In `dot_pi/agent`, run `npm ci --ignore-scripts` and `npm run test:all`; expect passing unit, integration, type, and smoke checks. Run `git diff --check` and compare a targeted `chezmoi --source <worktree> diff` with the reviewed source files.
+- [x] Review the fixture result against both acceptance requirements. Record any untested external behavior and leave the live interrupted worktree and old run bundle untouched. Hand off the clean candidate for independent feature-wide verification.
+
+`npm ci --ignore-scripts` succeeded. The first `npm run test:all` reported five fast-test failures because the execution session exported `PI_STAGE_RUNNER_CHILD=1`. `env -u PI_STAGE_RUNNER_CHILD npm run test:all` used the parent session behavior those tests expect and passed: 432 fast tests (four skipped), 150 subprocess tests, typecheck, and the offline Pi smoke test. The targeted chezmoi diff listed only the six expected home targets, and each rendered file matched its reviewed source. `git diff --check` passed.
+
+The real-Git fixtures checked checkpoint selection, original verification scope, and non-force publication through the fixture remote. The display tests checked startup, the checkpoint entry before the next slice, reopening the invoking transcript, source fallback, refusal after worktree changes, and no stop action on completion. No live resume, apply, or GitHub publication was attempted. Independent verification and the live decline-only validation remain pending.
 
 ## Learning candidates
-None recorded during planning.
+- 2026-12-01: A full-suite run from a stage-runner child inherits `PI_STAGE_RUNNER_CHILD=1`, which suppresses behavior that the parent-session tests exercise. Unset it for the test process only. — evidence: The fast tests reported five failures with the inherited variable and zero failures with `env -u PI_STAGE_RUNNER_CHILD npm run test:all`.

@@ -193,8 +193,8 @@ for (const [scenario, error] of Object.entries({
   }
 });
 
-for (const scenario of ["fix-clean", "needs-operator-single", "needs-operator-mixed", "fix-range", "max-heads-cap"] as const)
-test(`standalone ARP review loop: ${scenario}`, async (t) => {
+for (const scenario of ["fix-clean", "needs-operator-single", "needs-operator-mixed", "fix-range", "max-heads-cap", "release-success", "release-blocked"] as const)
+test(`standalone ARP review loop: ${scenario}`, { skip: scenario.startsWith("release-") && process.getuid?.() === 0 }, async (t) => {
   const { runArpReview } = await import("./_arp-review.ts");
   const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "arp-review-loop-test-")));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -206,6 +206,8 @@ test(`standalone ARP review loop: ${scenario}`, async (t) => {
     "needs-operator-mixed": "arp-review-mixed",
     "fix-range": "arp-fix-range",
     "max-heads-cap": "",
+    "release-success": "",
+    "release-blocked": "arp-review-needs-operator",
   };
   const env = {
     ...process.env, HOME: temp, PATH: bin + path.delimiter + process.env.PATH,
@@ -237,7 +239,8 @@ test(`standalone ARP review loop: ${scenario}`, async (t) => {
   const phases: string[] = [], messages: string[] = [];
   const settlements: Array<Record<string, unknown>> = [];
   const findingsById = new Map<number, { finding_id: number; reviewed_sha: string; file_path: string; start_line: number; end_line: number; body: string; status: string; settlement?: Record<string, unknown> }>();
-  const initialIds = scenario === "needs-operator-mixed" ? [42, 43, 44] : [42];
+  const initialIds = scenario === "needs-operator-mixed" ? [42, 43, 44] :
+    scenario === "release-success" ? [] : scenario === "release-blocked" ? [42, 43] : [42];
   for (const id of initialIds) {
     findingsById.set(id, { finding_id: id, reviewed_sha: head1, file_path: "example.ts", start_line: 1, end_line: 1, body: `Fixture finding ${id}`, status: "open" });
   }
@@ -253,6 +256,11 @@ test(`standalone ARP review loop: ${scenario}`, async (t) => {
     onEvent: event => {
       if (event.type === "phase") phases.push(event.phase);
       if (event.type === "message") messages.push(event.message);
+      // Revoke unlink permission on the run root without changing files inside the bundle.
+      if ((scenario === "release-blocked" && event.type === "phase" && event.phase === "fix") ||
+          (scenario === "release-success" && event.type === "message" && event.message.startsWith("ARP complete"))) {
+        fs.chmodSync(root, 0o500);
+      }
     },
     arpCall: async ({ name, input, head: reviewedHead }) => {
       const target = { owner: "ddoghq", repo: "demo", pull_number: 1 };
@@ -328,7 +336,18 @@ test(`standalone ARP review loop: ${scenario}`, async (t) => {
     assert.equal(fs.readFileSync(env.ARGV_LOG, "utf8").trim().split("\n").length, 1);
     assert.deepEqual(phases, ["review", "fix", "publish", "review"]);
   }
-  if (fs.existsSync(root)) assert.ok(!fs.readdirSync(root).some(name => name.startsWith("lock-")));
+  if (scenario.startsWith("release-")) {
+    try {
+      if (scenario === "release-success") await assert.rejects(review, { code: "EACCES" });
+      else await assert.rejects(review, /Operator required.*#42: Finding 42 needs operator review.*#43: Finding 43 needs operator review.*evidence .*failed to release lock .*lock-/);
+      assert.equal(git("rev-parse", "HEAD"), head1);
+      assert.equal(fs.existsSync(bare + ".pushes"), false);
+      assert.equal(settlements.length, 0);
+      assert.ok(fs.readdirSync(root).some(name => name.startsWith("lock-")));
+    } finally {
+      fs.chmodSync(root, 0o700);
+    }
+  } else if (fs.existsSync(root)) assert.ok(!fs.readdirSync(root).some(name => name.startsWith("lock-")));
 });
 
 for (const [failure, error] of Object.entries({ blocker: "needs-human", "blocker-cancel": "abort", "blocker-uncertain": "uncertain recovery", "blocker-session": "identity mismatch", "pane-close": "Cannot confirm recovery exit", "cancel-after-exit": "abort", "wait-failure-running": "Cannot confirm recovery exit; lock retained: Rex wait returned invalid exit JSON", corrected: "", "corrected-stale": "Design changed", "corrected-other": "Design changed", "corrected-header": "Draft header", "": "", early: "handoff", header: "Draft header", path: "artifact path", overlap: "author model", stale: "Design changed", invalid: "pi --session", "no-plan": "handoff", reverted: "unrelated path", dirty: "dirty", switch: "Author used reviewer", "pre-check": "Design changed", "approval-race": "expected parent [a-f0-9]+, observed [a-f0-9]+" }))
@@ -724,7 +743,7 @@ for (const failure of [
       const findings = input.status === "all"
         ? originalFindings.map((f) => settled.find((s: { finding_id: number }) => s.finding_id === f.finding_id) ?? f)
         : failure === "arp-findings"
-          ? [opened(42)]
+          ? [opened(42), opened(43)]
           : failure.startsWith("arp-fix-") && reviewIndex === 1
             ? originalFindings
             : failure === "arp-fix-limit"
@@ -1155,8 +1174,12 @@ for (const failure of [
         controller.abort();
       }
       if (failure === "arp-stale" || failure === "arp-incomplete") await assert.rejects(result, /deadline/i);
-      else if (failure === "arp-findings") await assert.rejects(result, /42/);
-      else if (failure === "arp-cancel") await assert.rejects(result, /cancel/i);
+      else if (failure === "arp-findings") {
+        await assert.rejects(result, /#42: Finding 42 needs operator review; #43: Finding 43 needs operator review/);
+        const local = git("-C", cwd, "rev-parse", "HEAD").toString().trim();
+        assert.equal(git("--git-dir=" + bare, "rev-parse", "feature").toString().trim(), local);
+        assert.equal(fs.readFileSync(bare + ".pushes", "utf8").trim(), local);
+      } else if (failure === "arp-cancel") await assert.rejects(result, /cancel/i);
       else await result;
       const calls = fs.readFileSync(log + ".review", "utf8").trim().split("\n").map((s) => JSON.parse(s));
       const head = git("--git-dir=" + bare, "rev-parse", "feature").toString().trim();

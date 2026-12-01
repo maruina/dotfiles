@@ -40,6 +40,18 @@ Slice 2:
 | `chezmoi` | `skill-loader` | The extension modules are managed source files | Kept `index.ts` as the entrypoint and previewed explicit targets without applying them |
 | `write` | `skill-loader` | Update the plan ledger | Recorded the checks and their limits without changing the requirements |
 
+Slice 3:
+
+| Skill | Source | Why loaded | How used |
+|---|---|---|---|
+| `skill-loader` | `prompt-required` | Select execution guidance | Routed the runner, slash command, and documentation changes to the applicable skills |
+| `codebase-research` | `skill-loader` | The runner paths share Git, child sessions, and ARP checks | Traced both ARP callers, the command handlers, and the fixture boundaries before editing |
+| `cli-best-practices` | `skill-loader` | The refactor changes slash command wiring | Preserved argument checks, consent prompts, model selection, and cancellation behavior |
+| `chezmoi` | `skill-loader` | The extension files are managed source | Previewed the changed targets and compared their rendered contents without applying them |
+| `diataxis` | `skill-loader` | The operator guide describes stop and lock recovery behavior | Updated the applicable procedures without expanding the guide |
+| `write` | `skill-loader` | Update operator guidance and the execution ledger | Stated the observable stop conditions and verification evidence |
+| `learning-candidates` | `prompt-required` | Native TypeScript loading rejected the first error class | Recorded the runtime constraint and the focused evidence |
+
 ## Implementation Contract
 ### Components Affected
 | Component | Files | Responsibility | Verification |
@@ -256,6 +268,8 @@ Verification: The focused cycle test failed on `_arp.ts` → `_runner.ts` → `_
 Scope: `_child.ts` keeps the existing `qualifiedId()` dependency outside `stage-runner/`. Its only imports within `stage-runner/` are `_handoff.ts` and `_lock.ts`. The extraction does not change the run bundle format or the documented commands. Doctor behavior changes and their documentation remain in Slice 4.
 
 ### Slice 3: Decompose `supervise()`, `index.ts`, and unify the ARP loop
+**Execution writer:** openai/gpt-6.2-sol
+
 ### Task 4: Separate `runDesign()` from `supervise()`, decompose stage helpers, and split `index.ts` command handlers
 **Delivers:** Dedicated `runDesign()` entrypoint without `"brief" in o` union guards, decomposed stage functions and error-safe `release()` in `_runner.ts`, and separate per-command handlers in `index.ts`.
 **Blocked by:** Task 3
@@ -277,11 +291,15 @@ Verification: The focused release test failed before `finalizeRun()` existed and
 **Traces to:** Requirement: Cycle-free modular architecture
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/_arp.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_arp-review.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_integration.test.ts`
 
-- [ ] Add failing tests in `_runner.test.ts` verifying: `runArpFixIteration()` reports all `needs-operator` finding IDs and sanitized reasons even when the child made no commit (`candidate === prev`) and routes them through the uncapped `detail` channel so IDs survive `safe()`; a non-descendant candidate fails before the handoff is read; and `_arp-review.ts` uses the same guarded `release()` helper from `_lock.ts` (throws on success, appends lock failure on error).
-- [ ] Extract `runArpFixIteration()` in `_arp.ts` adopting this deliberate unified order for both callers: (1) when `candidate !== prev`, verify `git merge-base --is-ancestor prev candidate`; (2) run the optional `plan.md`-unchanged hook (runner only); (3) read and partition `handoff.json` via `partitionFindingFixes()`; (4) if any finding is `needs-operator`, return or throw a typed error carrying the uncapped sanitized operator detail so both `_runner.ts` and `_arp-review.ts` pass it as the `detail` argument of `failure(error, detail)`; (5) call `acceptFixes()`.
-- [ ] Wire both `_runner.ts` (with its `plan.md`-unchanged hook) and `_arp-review.ts` through `runArpFixIteration()`, and wire `_arp-review.ts`'s `finally` block through the guarded `release()` helper from `_lock.ts`.
-- [ ] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all unit, integration, and typecheck checks to pass.
-- [ ] Commit with `refactor(stage-runner): share ARP fix iteration helper across runner and arp-review`.
+- [x] Add failing tests in `_runner.test.ts` verifying: `runArpFixIteration()` reports all `needs-operator` finding IDs and sanitized reasons even when the child made no commit (`candidate === prev`) and routes them through the uncapped `detail` channel so IDs survive `safe()`; a non-descendant candidate fails before the handoff is read; and `_arp-review.ts` uses the same guarded `release()` helper from `_lock.ts` (throws on success, appends lock failure on error).
+- [x] Extract `runArpFixIteration()` in `_arp.ts` adopting this deliberate unified order for both callers: (1) when `candidate !== prev`, verify `git merge-base --is-ancestor prev candidate`; (2) run the optional `plan.md`-unchanged hook (runner only); (3) read and partition `handoff.json` via `partitionFindingFixes()`; (4) if any finding is `needs-operator`, return or throw a typed error carrying the uncapped sanitized operator detail so both `_runner.ts` and `_arp-review.ts` pass it as the `detail` argument of `failure(error, detail)`; (5) call `acceptFixes()`.
+- [x] Wire both `_runner.ts` (with its `plan.md`-unchanged hook) and `_arp-review.ts` through `runArpFixIteration()`, and wire `_arp-review.ts`'s `finally` block through the guarded `release()` helper from `_lock.ts`.
+- [x] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all unit, integration, and typecheck checks to pass.
+- [x] Commit with `refactor(stage-runner): share ARP fix iteration helper across runner and arp-review`.
+
+Verification: Focused tests failed before the shared ARP helper existed and exposed the lost primary error in `/arp-review` and the lost finding reasons in `/stage-runner`. The first reruns exposed a Node strip-only syntax error and a fixture assertion that read `main` instead of the feature worktree. Both were corrected. `npm test` passed 443 tests (4 skipped), `npm run test:integration` passed 153 tests, typecheck passed, and `npm run test:all` passed on the Slice 3 candidate. Test commands unset `PI_STAGE_RUNNER_CHILD` so they also exercise parent extension hooks.
+
+Scope: `_integration.test.ts` tests standalone lock release against filesystem permissions at the real run boundary instead of inspecting caller source in `_runner.test.ts`. The fixture verifies both a successful run that cannot release its lock and a failed run that must report both operator reasons and the lock failure. The two permission cases skip when run as root; neither skipped in this run. `index.ts` keeps the full operator detail when it displays `ArpOperatorError`, while preserving the existing limit for other plan errors. The README describes the new stop reasons; both `AGENTS.md` files remain accurate for this slice. `chezmoi diff` previewed all nine changed managed files, and `chezmoi cat` matched each to its source without applying it. The run bundle format and publication checks did not change. The live readiness and ARP checks remain pending.
 
 ### Slice 4: Operational hardening, docs, and final verification
 ### Task 6: Harden `_startup.ts` rebase termination, `_doctor.ts`, profile-gated extensions, and `_publish.ts` secrecy regression
@@ -321,6 +339,8 @@ Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/v
 
 ## Learning candidates
 - 2026-12-01: Managed execute sessions set `PI_STAGE_RUNNER_CHILD`, which suppresses normal extension hooks also exercised by the unit suite. Unset it for the test command, not in the fixtures — evidence: `npm test` failed in verify guard, session-tags, and user-context hook tests; `env -u PI_STAGE_RUNNER_CHILD npm test` passed.
+
+- 2026-12-01: Node loads stage-runner fixtures and tests in strip-only mode. Use an explicit field and constructor assignment for an error that carries detail; a TypeScript constructor parameter property fails before the tests load — evidence: `node --test` rejected `ArpOperatorError` with `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`.
 
 ## Post-publication validation
 - **Live `/stage-runner-doctor` and startup confirmation check:** After independent `/verify`, apply only the reviewed target files with `chezmoi --source "$PWD" apply`, restart Pi in a local Rex pane on a feature branch, run `/stage-runner-doctor`, and confirm all checks pass (including `ARP auth` in work profile on a `ddoghq/*` repo). Owner: `@maruina`. Trigger: after `/verify` passes and before first live `/stage-runner` publication run. Check the startup confirmation against the approved target and decline it. Expected evidence: `Stage runner doctor: ready` and confirmation wording for the approved target. Gates: live `/stage-runner` use.

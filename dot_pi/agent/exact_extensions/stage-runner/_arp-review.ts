@@ -7,10 +7,10 @@ import { isWorkGitHubOrg, parseGitHubOwnerRepo, parsePullRequestUrl, routedGhEnv
 
 const execFileAsync = promisify(execFile);
 import { getProfile } from "../_shared/profile.ts";
-import { acceptFixes, anchorFinding, arpReviewFixPrompt, createDirectArpCaller, partitionFindingFixes, reviewPublished, type FindingFix } from "./_arp.ts";
-import { attempt, handoff, type Options, type Phase } from "./_child.ts";
+import { anchorFinding, ArpOperatorError, arpReviewFixPrompt, createDirectArpCaller, reviewPublished, runArpFixIteration, type FindingFix } from "./_arp.ts";
+import { attempt, type Options, type Phase } from "./_child.ts";
 import { assertCleanBranch, createGitRunner, resolveOriginDefaultBranch, runGit } from "./_git.ts";
-import { acquireRun, privateFile } from "./_lock.ts";
+import { acquireRun, finalizeRun, privateFile } from "./_lock.ts";
 import { publisher } from "./_publish.ts";
 
 const defaultMaxHeads = 5;
@@ -165,9 +165,10 @@ export async function runArpReview(o: ArpReviewOptions) {
   if (branch === defaultBranch) throw Error("Choose a feature branch or pass /arp-review <pr-url>");
   const clean = () => assertCleanBranch(git, branch);
   clean();
-  const { dir, signal, ownsLock, complete, failure, release } = acquireRun({ ...o, cwd });
+  const { dir, signal, ownsLock, complete, failure, release, lock } = acquireRun({ ...o, cwd });
+  let primary: Error | undefined;
   let head: string | undefined, prUrl: string | undefined;
-  let openIds = "", operatorDetail = "";
+  let openIds = "";
   let pending: { head: string; fixes: FindingFix[] } | undefined;
   const now = o.now ?? (() => performance.now());
   const phase = (phase: Exclude<Phase, "recovery">) => o.onEvent({ type: "phase", phase, at: now() });
@@ -266,14 +267,7 @@ export async function runArpReview(o: ArpReviewOptions) {
       signal.throwIfAborted();
       clean();
       const candidate = git("rev-parse", "HEAD");
-      const { fixes, needsOperator } = partitionFindingFixes(handoff(fixOut, "arp-fix").findings, findings);
-      if (needsOperator.length) {
-        const details = needsOperator.map(({ id, reason }) => `#${id}: ${reason.replace(/[^\x20-\x7e]/g, "?")}`).join("; ");
-        const localNote = candidate !== prev ? `; local HEAD ${candidate}` : "";
-        operatorDetail = `; ${details}${localNote}`;
-        throw Error("Operator required");
-      }
-      acceptFixes({ git, prev, candidate, fixes });
+      const fixes = runArpFixIteration({ git, prev, candidate, handoffPath: fixOut, findings });
       phase("publish");
       await checkRemoteHead(signal);
       const published = await publication.publish(
@@ -298,10 +292,12 @@ export async function runArpReview(o: ArpReviewOptions) {
     const unsettled = pending && !reason.includes("remaining IDs:")
       ? `; pushed SHA ${pending.head}; unsettled finding IDs: ${pending.fixes.map(f => f.id).join(", ")}`
       : "";
+    const operatorDetail = error instanceof ArpOperatorError ? error.detail : "";
     const detail = `${operatorDetail}${openIds}${unsettled}`;
-    if (context && reason.startsWith(context)) throw failure(reason, detail);
-    throw failure([context, signal.aborted ? "ARP review canceled" : reason].filter(Boolean).join("; "), detail);
+    primary = failure(context && reason.startsWith(context) ? reason :
+      [context, signal.aborted ? "ARP review canceled" : reason].filter(Boolean).join("; "), detail);
+    throw primary;
   } finally {
-    release();
+    finalizeRun(release, lock, primary);
   }
 }

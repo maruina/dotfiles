@@ -3,8 +3,9 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { ArpCall, Options, ReviewCall, ReviewClock } from "./_child.ts";
+import { handoff, type ArpCall, type Options, type ReviewCall, type ReviewClock } from "./_child.ts";
 import { validateArpFixFindings } from "./_handoff.ts";
+import { safe } from "./_lock.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -331,11 +332,32 @@ export function partitionFindingFixes(value: unknown, findings: OpenFinding[]) {
   return { fixes, needsOperator };
 }
 
-export function findingFixes(value: unknown, findings: OpenFinding[]): FindingFix[] {
-  const { fixes, needsOperator } = partitionFindingFixes(value, findings);
-  if (needsOperator.length) {
-    throw Error(`Finding ${needsOperator[0].id} needs the operator: ${needsOperator[0].reason}`);
+export class ArpOperatorError extends Error {
+  readonly detail: string;
+
+  constructor(detail: string, message = "Operator required") {
+    super(message);
+    this.detail = detail;
   }
+}
+
+export function runArpFixIteration({ git, prev, candidate, handoffPath, findings, checkPlan }: {
+  git: GitRead;
+  prev: string;
+  candidate: string;
+  handoffPath: string;
+  findings: OpenFinding[];
+  checkPlan?: () => void;
+}): FindingFix[] {
+  if (candidate !== prev) git("merge-base", "--is-ancestor", prev, candidate);
+  checkPlan?.();
+  const { fixes, needsOperator } = partitionFindingFixes(handoff(handoffPath, "arp-fix").findings, findings);
+  // An operator-only handoff can be valid without a new commit.
+  if (needsOperator.length) {
+    const reasons = needsOperator.map(({ id, reason }) => `#${id}: ${safe(reason)}`).join("; ");
+    throw new ArpOperatorError(`; ${reasons}${candidate !== prev ? `; local HEAD ${candidate}` : ""}`);
+  }
+  acceptFixes({ git, prev, candidate, fixes });
   return fixes;
 }
 

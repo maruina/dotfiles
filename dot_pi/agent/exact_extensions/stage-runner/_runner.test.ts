@@ -98,6 +98,46 @@ test("ARP fix acceptance checks anchors and the candidate commit range", async (
   acceptFixes({ git, prev, candidate, fixes: [fix] });
 });
 
+test("ARP fix without a commit reports every operator reason outside the primary error cap", async (t) => {
+  const { ArpOperatorError, runArpFixIteration } = await import("./_arp.ts");
+  const { acquireRun, privateFile } = await import("./_lock.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "arp-operator-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { dir, release, failure } = acquireRun({ cwd: import.meta.dirname, root, signal: new AbortController().signal });
+  t.after(release);
+  const prev = "a".repeat(40);
+  const findings = [42, 43].map(id => ({ id, reviewedSha: prev, filePath: "code.txt", startLine: 1, endLine: 1, body: "Finding" }));
+  const handoffPath = path.join(dir, "handoff.json");
+  privateFile(handoffPath, JSON.stringify({ schemaVersion: 1, stage: "arp-fix", summary: "Blocked",
+    findings: [
+      { id: 42, disposition: "needs-operator", reason: "first\u001b" + "a".repeat(600) },
+      { id: 43, disposition: "needs-operator", reason: "second\nreason" },
+    ],
+  }));
+  let planChecked = false;
+  assert.throws(() => runArpFixIteration({ git: () => assert.fail("HEAD did not change"), prev, candidate: prev,
+    handoffPath, findings, checkPlan: () => { planChecked = true; } }), error => {
+    assert.ok(error instanceof ArpOperatorError);
+    const { message } = failure(error, error.detail);
+    assert.ok(planChecked);
+    assert.match(message, /#42: first\?a{494}; #43: second\?reason; evidence /);
+    assert.ok(message.indexOf("#43") > 500);
+    return true;
+  });
+});
+
+test("ARP fix rejects a divergent candidate before the plan and handoff checks", async () => {
+  const { runArpFixIteration } = await import("./_arp.ts");
+  const prev = "a".repeat(40), candidate = "b".repeat(40);
+  const divergent = Error("candidate is not a descendant");
+  const git = (...args: string[]) => {
+    assert.deepEqual(args, ["merge-base", "--is-ancestor", prev, candidate]);
+    throw divergent;
+  };
+  assert.throws(() => runArpFixIteration({ git, prev, candidate, handoffPath: "/missing.json", findings: [],
+    checkPlan: () => assert.fail("Plan checked before ancestry") }), error => error === divergent);
+});
+
 test("ARP review prompt gives the child adjudication rules and limits finding input", async () => {
   const { arpReviewFixPrompt } = await import("./_arp.ts");
   const head = "a".repeat(40);

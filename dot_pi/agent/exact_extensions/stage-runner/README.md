@@ -57,7 +57,7 @@ The runner observes an existing review for the published head without changing i
 
 For an open, in-scope finding, the fix child commits the correction locally. The runner requires a fresh independent feature-wide `/verify` for the fix candidate. Only after GitHub confirms the published verified head that contains the fix commit does the runner record the finding as `addressed` with the fixing SHA. It checks the published head around settlement and confirms the stored outcome before it proceeds to re-review. GitHub and ARP checks are not one atomic transaction.
 
-The runner stops for disputed, deferred, or unproven findings, or when it reaches a limit. The operator decides whether to dismiss a finding or accept a risk. The runner does not write `invalid` or `out_of_scope`, resolve GitHub threads, mark a PR ready, merge, or deploy.
+The runner stops when it reaches a limit or when a fix child marks a finding `needs-operator`. For a `needs-operator` handoff, the runner reports each affected finding ID and reason without pushing a fix, even if the child made no commit. The operator decides whether to dismiss a finding or accept a risk. The runner does not write `invalid` or `out_of_scope`, resolve GitHub threads, mark a PR ready, merge, or deploy.
 
 ## Review the head of an open PR
 Run `/arp-review [<pr-url>] [--max-heads <N>]` in interactive Pi in the work profile. Rex is optional. From a feature worktree, omit `<pr-url>` to review the open PR for the current branch. From the base checkout or another directory, pass `<pr-url>` to resolve the PR's existing local feature worktree. The repository must belong to `ddoghq/*` or `ddoghq-sandbox/*`, the PR must be open and target the repository default branch, the target worktree must be clean, and local `HEAD`, the remote feature ref, and the PR head must match.
@@ -87,6 +87,8 @@ Use `/execute` for each remaining slice, then follow the full-feature `/simplify
 Closing an interactive Pi pane does not prove that Pi exited. If neither `rex wait` nor the original block's `last_exit` supplies an exit code, the runner stops, retains the worktree lock, and does not start the next stage.
 
 Run evidence lives under `~/.pi/agent/lifecycle-runs/`. Run directories use mode `0700`; private files use `0600`. The runner retains the newest 100 completed bundles, including stopped runs marked complete. It does not prune active or uncertain runs. Keep transcripts and failure details private; local permissions do not prevent Pi from sending context to its provider.
+
+If lock release fails, the runner reports the failure and the lock path. If the run already stopped for another reason, the error also keeps the original stop reason and evidence path.
 
 Read the reported `lock-…` file for the canonical worktree (`cwd`), runner PID (`pid`), bundle (`dir`), and recorded recovery state. Inspect `run.json` for the starting commit and plan blob. In the attempt directory, compare `handoff.json`, `failure.txt`, saved sessions, and `accepted.json` when present. A handoff alone does not prove advancement.
 

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 
 import { publisher } from "./_publish.ts";
-import { acceptFixes, anchorFinding, createDirectArpCaller, findingFixes, fixPrompt, reviewPublished,
+import { anchorFinding, ArpOperatorError, createDirectArpCaller, fixPrompt, reviewPublished, runArpFixIteration,
   type FindingFix } from "./_arp.ts";
 import { attempt, DEFAULT_WALL_MS, handoff, id, paneArgv, privatizeSessions, WallTimeout,
   type Options, type Phase, type RunnerEvent, type Stage } from "./_child.ts";
@@ -642,19 +642,15 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           signal.throwIfAborted();
           clean();
           const candidate = git("rev-parse", "HEAD");
-          const fixes: FindingFix[] = [];
-          // Check candidate ancestry before reading the plan blob or handoff, as before extraction.
-          acceptFixes({ git, prev, candidate, fixes: (function* () {
+          const fixes = runArpFixIteration({ git, prev, candidate, handoffPath: fixOut, findings, checkPlan: () => {
             if (git("rev-parse", `${candidate}:${rel}`) !== git("rev-parse", `${prev}:${rel}`)) throw Error("Fix changed plan.md");
-            for (const fix of findingFixes(handoff(fixOut, "arp-fix").findings, findings)) {
-              fixes.push(fix);
-              yield fix;
-            }
-          })() });
+          } });
           pending = { head: candidate, fixes, evidence };
           return "verify";
         } catch (error) {
-          throw Error(`${publishedHead}; open findings: ${open}; ${error}`);
+          const context = `${publishedHead}; open findings: ${open}; ${error}`;
+          if (error instanceof ArpOperatorError) throw new ArpOperatorError(error.detail, context);
+          throw Error(context);
         }
       }
     }
@@ -663,7 +659,10 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     complete(target.review ? "VERIFIED; ARP complete" : "VERIFIED");
     return dir;
   } catch (error) {
-    primary = failure(error, pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "");
+    const operatorDetail = error instanceof ArpOperatorError ? error.detail : "";
+    const pendingDetail = pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "";
+    primary = failure(error, operatorDetail + pendingDetail);
+    if (error instanceof ArpOperatorError) primary = new ArpOperatorError(error.detail, primary.message);
     throw primary;
   } finally {
     try { finalizeRun(release, lock, primary); }

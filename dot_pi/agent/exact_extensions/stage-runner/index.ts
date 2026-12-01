@@ -7,6 +7,7 @@ import { execRexJson, verifyLocalRexEndpoint, verifyLocalRexPeer } from "../_sha
 import { parsePullRequestUrl } from "../_shared/github.ts";
 import { qualifiedId } from "../_shared/model.ts";
 import stageRunnerHandoff from "./_handoff.ts";
+import { ArpOperatorError } from "./_arp.ts";
 import { parseArpReviewArgs, runArpReview } from "./_arp-review.ts";
 import { buildDesignBrief, createDesignWorktree, deriveDesignBranch, inspectDesignBranch } from "./_design.ts";
 import { formatDoctorReport, runDoctor } from "./_doctor.ts";
@@ -344,7 +345,7 @@ export default function stageRunner(pi: ExtensionAPI) {
       outcome = state === "clear" ? "Run canceled." : "Run stopped. See the error notification for details.";
       if (shuttingDown) return;
       const reason = String(error).replace(/[^\x20-\x7e]/g, "?");
-      ctx.ui.notify(fullErrors ? reason : reason.slice(0, 1024), "error");
+      ctx.ui.notify(fullErrors || error instanceof ArpOperatorError ? reason : reason.slice(0, 1024), "error");
     }).finally(() => {
       active = undefined;
       activity.end(state, outcome);

@@ -487,6 +487,11 @@ for (const failure of [
   "missing",
   "started",
   "timeout",
+  "wall-resume",
+  "wall-twice",
+  "wall-unsafe",
+  "wall-handoff",
+  "wall-cancel",
   "recover-writer",
   "recover-progress",
   "recover-progress-unfixed",
@@ -734,6 +739,7 @@ for (const failure of [
       models: { execute: model, simplify: model, verify: { ...model, id: "b" } },
       signal: controller.signal,
       idleMs: failure === "timeout" ? 1000 : 60000,
+      wallMs: failure.startsWith("wall-") ? 2000 : undefined,
       now: () => (clock += 1000),
       onEvent: (event: import("./_runner.ts").RunnerEvent) => {
         display.onEvent(event);
@@ -776,7 +782,7 @@ for (const failure of [
         REPO_OWNER: owner,
       },
     };
-    const recovering = failure.startsWith("recover-");
+    const recovering = failure.startsWith("recover-") || ["wall-twice", "wall-unsafe", "wall-handoff"].includes(failure);
     const socket = path.join(temp, "rex.sock");
     if (recovering) {
       const server = net.createServer();
@@ -971,6 +977,45 @@ for (const failure of [
       assert.equal(fs.readFileSync(path.join(dir, "completed"), "utf8") === "VERIFIED; ARP complete",
         ["arp-active", "arp-ssh-alias", "arp-draft", "arp-retry-uncertain"].includes(failure));
       if (failure === "arp-retry-uncertain") assert.ok(progress.some((message) => /request result uncertain/.test(message)));
+      return;
+    }
+    if (failure.startsWith("wall-")) {
+      const success = failure === "wall-resume";
+      const cancelled = failure === "wall-cancel";
+      if (cancelled) {
+        for (let i = 0; i < 400 && !fs.existsSync(log + ".wall-ready"); i++) await delay(10);
+        assert.ok(fs.existsSync(log + ".wall-ready"));
+        controller.abort();
+        await assert.rejects(result);
+      } else if (success) await result;
+      else await assert.rejects(result, /No committed task progress/);
+      const argv = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+      const bundle = path.join(options.root, fs.readdirSync(options.root).find(n => n.startsWith("run-"))!);
+      const first = path.join(bundle, "execute-1");
+      const oldSession = fs.realpathSync(path.join(first, "sessions/saved.jsonl"));
+      const resumes = argv.filter(args => args.includes("--mode") && args.includes("--session"));
+      assert.equal(resumes.length, ["wall-resume", "wall-twice"].includes(failure) ? 1 : 0);
+      for (const args of resumes) assert.equal(args[args.indexOf("--session") + 1], oldSession);
+      const stop = JSON.parse(fs.readFileSync(path.join(first, "attempt.json"), "utf8")).stopReason;
+      assert.equal(stop, cancelled ? "cancelled" : "wall-clock timeout");
+      assert.equal(approvals, 0);
+      if (cancelled) {
+        assert.deepEqual(phases, ["execute:1"]);
+        assert.deepEqual(recoveryMessages, []);
+      } else if (success) {
+        assert.deepEqual(phases, ["execute:1", "execute:2", "simplify", "verify:1", "publish"]);
+        assert.deepEqual(recoveryMessages, []);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(first, "resume/attempt.json"), "utf8")).session, "fixture-1");
+        assert.equal(JSON.parse(fs.readFileSync(path.join(first, "accepted.json"), "utf8")).evidence, "validated handoff");
+      } else {
+        assert.deepEqual(phases, ["execute:1", "recovery"]);
+        assert.match(recoveryMessages[0]!, /^Execute slice 1 reached its 2-second wall-clock limit\./);
+        const split = JSON.parse(fs.readFileSync(log + ".splits", "utf8")) as string[];
+        assert.equal(split[split.indexOf("--label") + 1], "Recovery: Execute slice 1 (wall-clock timeout)");
+        const interactive = argv.find(args => !args.includes("--mode"))!;
+        assert.equal(interactive[interactive.indexOf("--session") + 1], oldSession);
+        assert.equal(fs.existsSync(path.join(first, "accepted.json")), false);
+      }
       return;
     }
     const stopped =

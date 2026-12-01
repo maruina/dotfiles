@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import stageRunnerHandoff, { validateHandoffPayload } from "./_handoff.ts";
+import { handoff } from "./_runner.ts";
 
 function loadTool(env: Record<string, string | undefined>) {
   const saved = {
@@ -57,6 +58,9 @@ test("submit_stage_handoff validates schema and writes a 0600 JSON file", async 
       status: "VERIFIED",
       findings: [],
     });
+    const execute = loadTool({ PI_STAGE_RUNNER_HANDOFF: out, PI_STAGE_RUNNER_STAGE: "execute" });
+    await execute.execute("3", { summary: "Done", status: "success" });
+    assert.deepEqual(handoff(out, "execute"), { schemaVersion: 1, stage: "execute", summary: "Done", status: "success" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -112,7 +116,7 @@ test("submit_stage_handoff rejects invalid fix evidence before writing", async (
   }
   await tool.execute("2", { summary: "Fixed", findings: [fixed] });
   assert.equal(statSync(out).mode & 0o777, 0o600);
-  assert.deepEqual(validateHandoffPayload(JSON.parse(readFileSync(out, "utf8")), "arp-fix").findings, [fixed]);
+  assert.deepEqual(handoff(out, "arp-fix").findings, [fixed]);
 });
 
 test("validateHandoffPayload validates arp-fix findings entries", () => {

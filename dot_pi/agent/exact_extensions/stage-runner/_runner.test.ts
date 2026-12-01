@@ -562,6 +562,17 @@ test("reject nested runs, dependent verifier, and already-started plans", () => 
   }
 });
 
+test("preflight rejects publication checkboxes and Slice 0 but accepts a minimal positive slice", () => {
+  const ids = ["writer", "writer", "verifier"];
+  const plan = "### Slice 1\n- [ ] work\n";
+  assert.throws(
+    () => preflight(plan + "## Post-publication validation\n- [ ] live check\n", ids, false),
+    /Post-publication validation must use plain bullets/,
+  );
+  assert.throws(() => preflight("### Slice 0: Setup\n- [ ] work\n", ids, false), /Slice 0/);
+  assert.doesNotThrow(() => preflight(plan + "## Post-publication validation\n```md\n- [ ] example\n```\n", ids, false));
+});
+
 test("preflight ignores checkboxes and ledger markers inside fenced code blocks", () => {
   const plan = [
     "### Slice 1: Example",

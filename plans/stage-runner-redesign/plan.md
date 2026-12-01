@@ -20,6 +20,17 @@
 | `feature-worktree` | `prompt-required` | Required before writing `plan.md` on a clean feature worktree | Created `maruina/stage-runner-redesign` from `origin/main` via Worktrunk without moving the base checkout |
 | `write` | `skill-loader` | Drafting durable Markdown plan artifact | Applied direct, concrete prose and exact symbol/file naming |
 
+### Execution
+| Skill | Source | Why loaded | How used |
+|---|---|---|---|
+| `skill-loader` | `prompt-required` | Select guidance for Slice 1 | Routed changes to the repository, CLI, and prose skills |
+| `feature-worktree` | `prompt-required` | Commit only on the feature branch | Confirmed the plan belongs to the current feature worktree |
+| `codebase-research` | `skill-loader` | Handoff and checkpoint behavior spans modules and child processes | Traced tool registration, validation, checkpoint checks, and fixture inputs before editing |
+| `chezmoi` | `skill-loader` | The changes affect managed Pi source files | Previewed explicit guidance and prompt targets without applying them |
+| `cli-best-practices` | `skill-loader` | `next-slice` must reject invalid input | Used the existing structured `CliError` contract with code `invalid_plan` |
+| `write` | `skill-loader` | Clarify the plan and align lifecycle guidance | Separated the readiness gate from live ARP validation and stated the writer placement once |
+| `learning-candidates` | `prompt-required` | The managed environment affected test results | Recorded the inherited environment flag and the test evidence |
+
 ## Implementation Contract
 ### Components Affected
 | Component | Files | Responsibility | Verification |
@@ -183,6 +194,8 @@ The system SHALL terminate `git rebase` with `SIGTERM` before `SIGKILL`, align `
 
 ## Execution Plan
 ### Slice 1: Handoff & plan-contract hardening
+**Execution writer:** openai/gpt-6.2-sol
+
 ### Task 1: Scope `submit_stage_handoff` schemas per stage and align `arp-fix`/`pr-draft` validation
 **Delivers:** Flat stage-specific TypeBox parameter schemas in `_handoff.ts`, aligned `arp-fix` validation (40-char SHA, untrimmed `changeSummary.length <= 1024`, unique IDs), unified `0o600` handoff mode check, and deduplicated `_draft.ts` fallback validation.
 **Blocked by:** None
@@ -195,9 +208,9 @@ The system SHALL terminate `git rebase` with `SIGTERM` before `SIGKILL`, align `
 - [x] Update `_draft.ts` `accept()` fallback to truncate oversized `blocked` reasons by UTF-8 byte length (keeping surrogate pairs intact within 512 UTF-8 bytes including `"..."`), wrap the raw object as `{ schemaVersion: 1, stage: "pr-draft", summary: "fallback", ...data }`, and validate via `validateHandoffPayload()` while preserving exact allowed-key checks.
 - [x] Update `handoff()` in `_runner.ts` to require `(st.mode & 0o777) === 0o600` for all stages.
 - [x] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all unit, integration, and typecheck checks to pass.
+- [x] Commit with `fix(stage-runner): scope handoff schemas per stage and align validation`.
 
 Verification: The first `npm test` inherited `PI_STAGE_RUNNER_CHILD` and skipped normal extension hooks. With that variable unset for the unit and integration commands, 436 unit tests and 150 integration tests passed. Typecheck passed.
-- [ ] Commit with `fix(stage-runner): scope handoff schemas per stage and align validation`.
 
 ### Task 2: Align plan preflight, slice parsing, and prompt/documentation contracts
 **Delivers:** `preflight()` rejects `Slice 0` and checkboxes under `## Post-publication validation` (`lint-plan` already rejects the latter) and `lifecycle-git.mjs` rejects `Slice 0`; `buildExecutePrompt()` includes the active slice number/title; `readCheckpoint()` failures on titled-slice plans emit a warning event; `execute.md` uses one unambiguous `**Execution writer**` location; `simplify.md`, `systematic-review.md`, `_arp.ts`, `_design.ts`, and `AGENTS.md` are consistent with runner behavior.
@@ -205,12 +218,14 @@ Verification: The first `npm test` inherited `PI_STAGE_RUNNER_CHILD` and skipped
 **Traces to:** Requirement: Structural plan preflight, slice context, and prompt contract alignment
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_integration.test.ts`, `dot_pi/agent/exact_scripts/lifecycle-git.mjs`, `dot_pi/agent/exact_scripts/lifecycle-git.test.mjs`, `dot_pi/agent/exact_prompts/execute.md`, `dot_pi/agent/exact_prompts/simplify.md`, `dot_pi/agent/exact_prompts/systematic-review.md`, `dot_pi/agent/exact_scripts/lifecycle-prompts.test.mjs`, `dot_pi/agent/exact_extensions/stage-runner/_arp.ts`, `dot_pi/agent/exact_extensions/stage-runner/_design.ts`, `dot_pi/agent/AGENTS.md`
 
-- [ ] Add failing tests in `_runner.test.ts`, `_integration.test.ts`, `lifecycle-git.test.mjs`, and `lifecycle-prompts.test.mjs` verifying: checkboxes under `## Post-publication validation` fail `preflight()`; `### Slice 0: Setup` fails `preflight()` and `lint-plan` and throws a `CliError` in `next-slice`; minimal untitled slice plans still pass `preflight()`; `buildExecutePrompt()` includes the active slice number/title; `readCheckpoint()` failure after an accepted titled slice emits a warning `message` event (in `_integration.test.ts`); `execute.md` places `**Execution writer:** <id>` only inside the completed slice (failing if conflicting ledger rules coexist); and `execute.md`/`simplify.md`/`systematic-review.md` omit the manual JSON-file write fallback.
-- [ ] Update `preflight()` in `_runner.ts` to reject unfenced checkboxes under `## Post-publication validation` and `### Slice 0` headings; extract pure `buildExecutePrompt()` including active slice number and title (when present); emit a `message` warning event when `readCheckpoint()` fails after an accepted slice on a titled-slice plan (`activeSlice(initial)` is defined).
-- [ ] Update `lintPlan()` and `nextSlice()` in `lifecycle-git.mjs` to require `number > 0` for `### Slice N:`, adding and throwing a `CliError` with code `'invalid_plan'` in `nextSlice()` on `Slice 0`.
-- [ ] Update `execute.md` (`## Stage runner`, `## Workflow` step 10, and `## Plan Updates`) so there is one unambiguous writer-ledger rule: record `**Execution writer:** <id>` inside the completed slice before committing, keep skill provenance under `### Execution` under `## Skills loaded and used` without any `**Execution writer**` line, and never leave `**In progress**` markers in committed slices. Remove manual JSON-file write fallback wording from `execute.md`, `simplify.md`, `systematic-review.md`, `_arp.ts`, and `_design.ts`. Update `dot_pi/agent/AGENTS.md` so `/stage-runner-resume` matches `stage-runner/README.md` (runnable from `main` checkout).
-- [ ] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all unit, prompt, script, integration, and typecheck checks to pass.
-- [ ] Commit with `fix(stage-runner): harden plan preflight and align lifecycle prompt contracts`.
+- [x] Add failing tests in `_runner.test.ts`, `_integration.test.ts`, `lifecycle-git.test.mjs`, and `lifecycle-prompts.test.mjs` verifying: checkboxes under `## Post-publication validation` fail `preflight()`; `### Slice 0: Setup` fails `preflight()` and `lint-plan` and throws a `CliError` in `next-slice`; minimal untitled slice plans still pass `preflight()`; `buildExecutePrompt()` includes the active slice number/title; `readCheckpoint()` failure after an accepted titled slice emits a warning `message` event (in `_integration.test.ts`); `execute.md` places `**Execution writer:** <id>` only inside the completed slice (failing if conflicting ledger rules coexist); and `execute.md`/`simplify.md`/`systematic-review.md` omit the manual JSON-file write fallback.
+- [x] Update `preflight()` in `_runner.ts` to reject unfenced checkboxes under `## Post-publication validation` and `### Slice 0` headings; extract pure `buildExecutePrompt()` including active slice number and title (when present); emit a `message` warning event when `readCheckpoint()` fails after an accepted slice on a titled-slice plan (`activeSlice(initial)` is defined).
+- [x] Update `lintPlan()` and `nextSlice()` in `lifecycle-git.mjs` to require `number > 0` for `### Slice N:`, adding and throwing a `CliError` with code `'invalid_plan'` in `nextSlice()` on `Slice 0`.
+- [x] Update `execute.md` (`## Stage runner`, `## Workflow` step 10, and `## Plan Updates`) so there is one unambiguous writer-ledger rule: record `**Execution writer:** <id>` inside the completed slice before committing, keep skill provenance under `### Execution` under `## Skills loaded and used` without any `**Execution writer**` line, and never leave `**In progress**` markers in committed slices. Remove manual JSON-file write fallback wording from `execute.md`, `simplify.md`, `systematic-review.md`, `_arp.ts`, and `_design.ts`. Update `dot_pi/agent/AGENTS.md` so `/stage-runner-resume` matches `stage-runner/README.md` (runnable from `main` checkout).
+- [x] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all unit, prompt, script, integration, and typecheck checks to pass.
+- [x] Commit with `fix(stage-runner): harden plan preflight and align lifecycle prompt contracts`.
+
+Verification: The first integration run exposed a design fixture that parsed the removed manual-write instruction. The fixture now reads the managed handoff environment variables. The final run passed 439 unit tests (4 skipped), 151 integration tests, and typecheck with `PI_STAGE_RUNNER_CHILD` unset for the test commands. `chezmoi diff` previewed the three changed prompts and `dot_pi/agent/AGENTS.md`; no targets were applied.
 
 ### Slice 2: Leaf-module extraction & cycle-free imports
 ### Task 3: Extract `_lock.ts`, `_plan.ts`, and `_child.ts` leaf modules, move ARP helpers to `_arp.ts`, and remove all circular imports
@@ -286,6 +301,9 @@ Verification: The first `npm test` inherited `PI_STAGE_RUNNER_CHILD` and skipped
 - [ ] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
 
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
+
+## Learning candidates
+- 2026-12-01: Managed execute sessions set `PI_STAGE_RUNNER_CHILD`, which suppresses normal extension hooks also exercised by the unit suite. Unset it for the test command, not in the fixtures — evidence: `npm test` failed in verify guard, session-tags, and user-context hook tests; `env -u PI_STAGE_RUNNER_CHILD npm test` passed.
 
 ## Post-publication validation
 - **Live `/stage-runner-doctor` and startup confirmation check:** After independent `/verify`, apply only the reviewed target files with `chezmoi --source "$PWD" apply`, restart Pi in a local Rex pane on a feature branch, run `/stage-runner-doctor`, and confirm all checks pass (including `ARP auth` in work profile on a `ddoghq/*` repo). Owner: `@maruina`. Trigger: after `/verify` passes and before first live `/stage-runner` publication run. Check the startup confirmation against the approved target and decline it. Expected evidence: `Stage runner doctor: ready` and confirmation wording for the approved target. Gates: live `/stage-runner` use.

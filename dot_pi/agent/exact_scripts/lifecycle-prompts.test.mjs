@@ -102,6 +102,16 @@ test("prompts wire deterministic helper scripts for each automated operation", (
   assert.match(prompt("plan.md"), /lifecycle-git\.mjs["']?\s+lint-plan/);
   assert.match(prompt("systematic-review.md"), /lifecycle-git\.mjs["']?\s+lint-plan/);
   assert.match(prompt("execute.md"), /lifecycle-git\.mjs["']?\s+next-slice/);
+});
+
+test("managed writer prompts use one slice writer location and require the handoff tool", () => {
+  const execute = prompt("execute.md");
+  assert.match(execute, /\*\*Execution writer:\*\* <id>` inside the completed slice/);
+  assert.equal((execute.match(/\*\*Execution writer:/g) ?? []).length, 1);
+  assert.match(execute, /Never commit .*\*\*In progress\*\*/);
+  for (const name of ["execute.md", "simplify.md", "systematic-review.md"]) {
+    assert.doesNotMatch(prompt(name), /submit_stage_handoff`\s*\(or /, name);
+  }
   assert.match(prompt("pr-create.md"), /lifecycle-git\.mjs["']?\s+resolve-base/);
   assert.match(prompt("pr-validate.md"), /pr-validate-report\/workspace\.mjs/);
   assert.match(prompt("pr-validate.md"), /pr-validate-report\/render\.mjs/);

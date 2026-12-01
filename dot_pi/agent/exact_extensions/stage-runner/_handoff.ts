@@ -160,7 +160,7 @@ export default function stageRunnerHandoff(pi: ExtensionAPI): void {
     name: "submit_stage_handoff",
     label: "Submit stage handoff",
     description:
-      "Validate and atomically write this stage's private (0600) JSON handoff file. Prefer this tool over manually writing the handoff file so schema errors are caught immediately.",
+      "Validate and atomically write this stage's private (0600) JSON handoff file.",
     parameters: parametersByStage[typedStage],
     async execute(_toolCallId, params) {
       const payload: Record<string, unknown> = {

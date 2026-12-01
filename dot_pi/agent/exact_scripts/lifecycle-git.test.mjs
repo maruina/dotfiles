@@ -128,6 +128,20 @@ test('preflight-design checks clean Git status and Status: Approved at HEAD', t 
   assert.equal(r.data.ok, true);
 });
 
+test('lint-plan and next-slice reject Slice 0', t => {
+  const f = fixture(t);
+  const plan = 'plans/demo/plan.md';
+  f.put(plan, '# Demo\n### Slice 0: Setup\n### Task 1: Setup\n- [ ] work\n');
+  f.commit('plan');
+  const lint = f.run('lint-plan', plan);
+  assert.equal(lint.data.ok, false);
+  assert.match(lint.data.errors.join('\n'), /Slice 0/);
+  const next = f.run('next-slice', plan);
+  assert.notEqual(next.status, 0);
+  assert.equal(next.data.error.code, 'invalid_plan');
+  assert.match(next.data.error.message, /Slice 0/);
+});
+
 test('next-slice reports grouped slice progress and committed state', t => {
   const f = fixture(t);
   f.put('plans/demo/plan.md', [

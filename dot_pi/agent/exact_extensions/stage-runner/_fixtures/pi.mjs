@@ -16,7 +16,8 @@ const fail = process.env.FAIL,
 const option = (name) => args[args.indexOf(name) + 1];
 function completeTask() {
   const file = "plans/demo/plan.md";
-  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("- [ ]", "- [x]"));
+  const plan = fs.readFileSync(file, "utf8").replace("- [ ]", "- [x]");
+  fs.writeFileSync(file, fail === "checkpoint-refusal" ? plan + "**In progress**\n" : plan);
   execFileSync("git", ["commit", "-qam", "complete task"]);
 }
 if (stage === "execute" && fail === "draft-base-unavailable") {

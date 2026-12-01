@@ -526,12 +526,16 @@ for (const failure of [
   "arp-fix-partial",
   "arp-fix-uncertain",
   "arp-fix-limit",
+  "checkpoint-refusal",
   "resume-checkpoint",
   "resume-legacy-repeat",
 ])
   test("real Git with fixture Pi: " + (failure || "complete"), async (t) => {
     const resumeCase = failure.startsWith("resume-");
     const legacy = failure === "resume-legacy-repeat";
+    const checkpointRefusal = failure === "checkpoint-refusal";
+    const titled = !failure || resumeCase || checkpointRefusal;
+    const checkpointWarnings: string[] = [];
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "stage-test-"));
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
     const repo = path.join(temp, "repo"),
@@ -551,8 +555,8 @@ for (const failure of [
     fs.mkdirSync(path.join(repo, "plans/demo"), { recursive: true });
     fs.writeFileSync(
       path.join(repo, "plans/demo/plan.md"),
-      `### Slice 1${failure && !resumeCase ? "" : ": First"}\n### Task 1: First task\n` + (failure === "started" ? "- [x]" : "- [ ]") +
-        ` first\n### Slice 2${failure && !resumeCase ? "" : ": Second"}\n### Task 2: Second task\n- [ ] second\n` +
+      `### Slice 1${titled ? ": First" : ""}\n### Task 1: First task\n` + (failure === "started" ? "- [x]" : "- [ ]") +
+        ` first\n### Slice 2${titled ? ": Second" : ""}\n### Task 2: Second task\n- [ ] second\n` +
         (legacy ? "### Slice 3: Third\n### Task 3: Third task\n- [ ] third\n" : ""),
     );
     git("add", ".");
@@ -748,6 +752,10 @@ for (const failure of [
       now: () => (clock += 1000),
       onEvent: (event: import("./_runner.ts").RunnerEvent) => {
         display.onEvent(event);
+        if (checkpointRefusal) {
+          if (event.type === "message") checkpointWarnings.push(event.message);
+          if (event.type === "phase" && event.phase === "execute" && event.slice?.number === 2) controller.abort();
+        }
         if (resumeCase && event.type === "phase" && event.phase === "execute" && event.slice?.number === 2) {
           const activeId = fs.readdirSync(options.root).find(name => name.startsWith("run-"));
           assert.deepEqual(summaries, [`Run started: ${activeId}`, `To resume: /stage-runner-resume ${activeId}`]);
@@ -819,6 +827,16 @@ for (const failure of [
       display.finish(controller.signal.aborted ? "canceled" : "stopped");
       throw error;
     });
+    if (checkpointRefusal) {
+      await assert.rejects(result, /abort/i);
+      const [source] = fs.readdirSync(options.root);
+      assert.ok(fs.existsSync(path.join(options.root, source, "execute-1", "accepted.json")));
+      const [args] = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+      assert.match(args.at(-1), /Active slice: Slice 1: "First"/);
+      assert.ok(checkpointWarnings.some(message => /Warning:.*not a clean slice boundary/i.test(message)), checkpointWarnings.join("\n"));
+      assert.equal(fs.existsSync(bare + ".pushes"), false);
+      return;
+    }
     if (legacy) {
       await assert.rejects(result, /abort/i);
       const [first] = fs.readdirSync(options.root);

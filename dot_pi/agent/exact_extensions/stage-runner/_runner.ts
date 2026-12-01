@@ -274,12 +274,24 @@ export function handoff(file: string, stage: HandoffStage) {
   }
 }
 
+const DEFAULT_WALL_MS = 60 * 60 * 1000;
+type SavedSession = ReturnType<typeof sessionInfo>;
+class WallTimeout extends Error {
+  readonly session: string;
+  readonly resumable: boolean;
+  constructor(session: string, resumable: boolean) {
+    super("wall-clock timeout; session " + (session || "unknown"));
+    this.session = session;
+    this.resumable = resumable;
+  }
+}
+
 export async function attempt(o: Pick<Options, "models" | "env" | "executable" | "prefix" | "cwd" | "idleMs" | "wallMs"> & Partial<Pick<Options, "onEvent">> & { onTurnEnd?: () => void }, stage: Stage | "startup-check" | "arp-fix" | "design-review", dir: string, prompt: string, signal: AbortSignal,
-  drafting?: { extensions: string[]; accept: (message: unknown) => void }, handoffOut?: string) {
+  drafting?: { extensions: string[]; accept: (message: unknown) => void }, handoffOut?: string, resume?: SavedSession) {
   signal.throwIfAborted();
   const extra: string[] = [];
-  const sessions = path.join(dir, "sessions");
-  fs.mkdirSync(sessions, { mode: 0o700 });
+  const sessions = resume ? path.dirname(resume.file) : path.join(dir, "sessions");
+  if (!resume) fs.mkdirSync(sessions, { mode: 0o700 });
   const m = o.models[stage === "design-review" || stage === "startup-check" ? "verify" : stage === "arp-fix" ? "execute" : stage],
     started = Date.now();
   // Inherit a private umask for session files that Pi creates without an explicit mode.
@@ -323,6 +335,7 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
           "json",
           "--session-dir",
           sessions,
+          ...(resume ? ["--session", resume.file] : []),
           "--provider",
           m.provider,
           "--model",
@@ -355,13 +368,14 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
     kill = setTimeout(() => child.kill("SIGKILL"), 5000);
   }
   const cancel = () => stop("cancelled");
-  const wall = setTimeout(() => stop("wall-clock timeout"), o.wallMs ?? 3600000);
+  const wall = setTimeout(() => stop("wall-clock timeout"), o.wallMs ?? DEFAULT_WALL_MS);
   const idle = setTimeout(() => stop("inactivity timeout"), o.idleMs ?? 600000);
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
   let stderr = Buffer.alloc(0),
     session = "",
     settled = false,
+    validStream = true,
     turn = 0;
   const pendingReads = new Map<string, string>();
   const labels = new Set<string>();
@@ -377,6 +391,7 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
           if (!session) {
             if (e.type !== "session" || typeof e.id !== "string" || !/^[a-zA-Z0-9-]{1,128}$/.test(e.id))
               throw Error("Missing session header");
+            if (resume && e.id !== resume.session) throw Error("Resumed Pi session identity mismatch");
             session = e.id;
             privateFile(path.join(dir, "session-id"), session);
           }
@@ -403,10 +418,15 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
           if (e.type === "turn_end") o.onTurnEnd?.();
         }
       } catch (err) {
+        validStream = false;
         stop("Invalid Pi stream: " + safe(String(err)));
       }
     })();
     const [code] = await Promise.all([closed, stream]);
+    if (stopping === "wall-clock timeout") {
+      // deliberate: Pi 1.7 exits 143 after SIGTERM disposal. Other exit outcomes require manual recovery.
+      throw new WallTimeout(session, code === 143 && validStream && !!session);
+    }
     if (stopping || code !== 0 || !settled || !session)
       throw Error((stopping || "Pi did not settle successfully; exit " + code) + "; session " + (session || "unknown"));
     signal.throwIfAborted();
@@ -424,7 +444,7 @@ export async function attempt(o: Pick<Options, "models" | "env" | "executable" |
     privateFile(path.join(dir, "stderr"), stderr);
     privateFile(
       path.join(dir, "attempt.json"),
-      JSON.stringify({ stage, model: m, session, elapsedMs: Date.now() - started, turn, settled }),
+      JSON.stringify({ stage, model: m, session, elapsedMs: Date.now() - started, turn, settled, ...(stopping && { stopReason: stopping }) }),
     );
   }
 }
@@ -647,10 +667,12 @@ async function supervise(o: Options | DesignOptions) {
         verifies++;
       }
       let onTurnEnd: (() => void) | undefined;
+      let executeSliceNumber = 0;
       if (stage === "execute") {
         const committedPlan = prev === base ? initial : git("show", prev + ":" + rel);
         const slice = activeSlice(committedPlan);
         phase(stage, ++slices, slice);
+        executeSliceNumber = slice?.number ?? slices;
         if (slice) {
           const reportTasks = (plan: string) =>
             o.onEvent({ type: "task-progress", progress: sliceTaskProgress(plan, slice.number) });
@@ -681,6 +703,50 @@ async function supervise(o: Options | DesignOptions) {
       }
       let recovered = false;
       let verificationEvidence: string | undefined;
+      let executeTimeout: string | undefined;
+      let attemptedResume = false;
+      const runAttempt = async () => {
+        const options = { ...o, onTurnEnd };
+        try {
+          return await attempt(options, stage, folder, prompt, signal, undefined, out);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (stage !== "execute" || !(error instanceof WallTimeout)) throw error;
+          const limitMs = o.wallMs ?? DEFAULT_WALL_MS;
+          const limit = limitMs % 60000 === 0 ? `${limitMs / 60000}-minute` : `${limitMs / 1000}-second`;
+          executeTimeout = `Execute slice ${executeSliceNumber} reached its ${limit} wall-clock limit.`;
+          if (!error.resumable) throw error;
+          const resumeDir = path.join(folder, "resume");
+          try {
+            const sessions = path.join(folder, "sessions");
+            const saved = sessionInfo(sessions, cwd, error.session);
+            const checkModel = (info: SavedSession) => {
+              if (info.models.some(model => model !== id(o.models.execute)))
+                throw Error("Saved session does not use only the selected execute model");
+            };
+            checkModel(saved);
+            if (!ownsLock() || git("symbolic-ref", "--short", "HEAD") !== branch)
+              throw Error("Worktree lock or feature branch changed");
+            git("merge-base", "--is-ancestor", prev, "HEAD");
+            if (fs.readdirSync(folder).includes(path.basename(out)))
+              throw Error("Execute already wrote a handoff");
+            fs.mkdirSync(resumeDir, { mode: 0o700 });
+            attemptedResume = true;
+            message(executeTimeout + " Resuming the saved session once with the same model.");
+            const continued = await attempt(options, "execute", resumeDir,
+              "Continue the interrupted /execute from the saved session and current worktree. " +
+              "Check the outcome of any interrupted tool before repeating it. Preserve existing work. " +
+              "Complete the same slice and submit the normal stage handoff. Do not push, publish, apply, or create a PR.\n" +
+              "Handoff path: " + JSON.stringify(out),
+              signal, undefined, out, saved);
+            checkModel(sessionInfo(sessions, cwd, saved.session));
+            return continued;
+          } catch (resumeError) {
+            signal.throwIfAborted();
+            throw Error(`${error}; automatic resume ${attemptedResume ? "failed" : "skipped"}: ${resumeError}`);
+          }
+        }
+      };
       try {
         try {
           if (stage === "verify") {
@@ -691,7 +757,7 @@ async function supervise(o: Options | DesignOptions) {
               throw Error("git diff --check failed" + (detail ? ": " + safe(detail) : ""));
             }
           }
-          const lastMessage = await attempt({ ...o, onTurnEnd }, stage, folder, prompt, signal, undefined, out);
+          const lastMessage = await runAttempt();
           let h: Record<string, unknown>;
           try {
             h = handoff(out, stage);
@@ -748,11 +814,15 @@ async function supervise(o: Options | DesignOptions) {
         const argv = paneArgv(o, model, ["--session-dir", sessions, ...recoveryArgs]);
         privateFile(failureFile, String(error).slice(0, 65536));
         const stageName = stage[0].toUpperCase() + stage.slice(1);
-        const recoveryMessage = `Fix the ${stageName} failure in the Recovery pane, then exit Pi to continue.`;
+        const recoveryMessage = executeTimeout
+          ? executeTimeout + (attemptedResume ? " Automatic resume did not complete the slice." : " Automatic resume was not safe.") +
+            " Continue in the Recovery pane, then exit Pi."
+          : `Fix the ${stageName} failure in the Recovery pane, then exit Pi to continue.`;
+        if (executeTimeout) message(recoveryMessage);
         o.onEvent({ type: "phase", phase: "recovery", at: now(), message: recoveryMessage });
         await recovery({
           cwd,
-          label: `Recovery: ${stageName}`,
+          label: executeTimeout ? `Recovery: Execute slice ${executeSliceNumber} (wall-clock timeout)` : `Recovery: ${stageName}`,
           env: o.env ?? process.env,
           rex: o.rexCommand,
           argv,

@@ -115,7 +115,30 @@ if (!args.includes("--mode")) {
   await new Promise((r) => setTimeout(r, 300));
   process.exit();
 }
+const resuming = args.includes("--session");
+const wallScenario = stage === "execute" && fail.startsWith("wall-");
+const firstWallAttempt = wallScenario && !resuming && !fs.existsSync(process.env.ARGV_LOG + ".wall-ready");
 const failedWriter = writer && stage === (fail === "recover-simplify" ? "simplify" : "execute");
+if (firstWallAttempt || (wallScenario && resuming && fail === "wall-twice")) {
+  if (firstWallAttempt) {
+    fs.writeFileSync(option("--session-dir") + "/saved.jsonl",
+      JSON.stringify({ type: "session", id: "fixture-1", cwd: process.cwd() }) + "\n" +
+      JSON.stringify({ type: "model_change", provider: "p", modelId: "a" }) + "\n", { mode: 0o600 });
+    if (fail === "wall-resume") fs.writeFileSync("unfinished", "preserve");
+    if (fail === "wall-handoff")
+      fs.writeFileSync(JSON.parse(prompt.match(/^Handoff path: (.+)$/m)[1]), "{}", { mode: 0o600 });
+    fs.writeFileSync(process.env.ARGV_LOG + ".wall-ready", "");
+  }
+  if (fail !== "wall-unsafe") process.on("SIGTERM", () => process.exit(143));
+  console.log(JSON.stringify({ type: "session", id: "fixture-1" }));
+  await new Promise(resolve => setTimeout(resolve, 30000));
+}
+if (wallScenario && resuming) {
+  if (option("--model") !== "a" || !fs.readFileSync(option("--session"), "utf8").includes("fixture-1"))
+    throw Error("Expected the original writer session and model");
+  if (fs.readFileSync("unfinished", "utf8") !== "preserve") throw Error("Lost uncommitted work");
+  fs.unlinkSync("unfinished");
+}
 if (failedWriter)
   fs.writeFileSync(
     option("--session-dir") + "/saved.jsonl",

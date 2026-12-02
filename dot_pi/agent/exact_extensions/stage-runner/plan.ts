@@ -1,5 +1,4 @@
-export type PlanSlice = { number: number; title: string };
-type TaskProgress = { done: number; total: number; next?: { number: number; title: string } };
+import type { PlanSlice, TaskProgress } from "../_shared/stage-ui.ts";
 
 export function unfencedLines(plan: string): string[] {
   const lines: string[] = [];
@@ -20,7 +19,9 @@ export function unfencedLines(plan: string): string[] {
   return lines;
 }
 
-export const unchecked = (s: string): string[] => unfencedLines(s).filter((line) => /^\s*- \[ \] .+$/.test(line));
+export const unchecked = (plan: string): string[] =>
+  unfencedLines(plan).filter((line) => /^\s*- \[ \] .+$/.test(line));
+
 export function completedTasks(before: readonly string[], after: readonly string[]): string[] {
   const counts = new Map<string, number>();
   for (const task of after) counts.set(task, (counts.get(task) ?? 0) + 1);
@@ -45,12 +46,14 @@ export function activeSlice(plan: string): PlanSlice | undefined {
       return slice;
     }
   }
+  return undefined;
 }
 
 export function sliceTaskProgress(plan: string, sliceNumber: number): TaskProgress | undefined {
   let inside = false;
   let task: { number: number; title: string; checks: number; pending: boolean } | undefined;
-  let done = 0, total = 0;
+  let done = 0;
+  let total = 0;
   let next: TaskProgress["next"];
   for (const line of unfencedLines(plan)) {
     if (/^### Slice\b|^## /.test(line)) {
@@ -61,10 +64,14 @@ export function sliceTaskProgress(plan: string, sliceNumber: number): TaskProgre
       const number = Number(heading?.[1]);
       const title = heading?.[2].trim();
       task = title && Number.isSafeInteger(number) && number > 0
-        ? { number, title, checks: 0, pending: false } : undefined;
+        ? { number, title, checks: 0, pending: false }
+        : undefined;
     } else if (inside && /^\s*- \[[ xX]\] .+$/.test(line)) {
       if (!task) return undefined;
-      if (task.checks++ === 0) { total++; done++; }
+      if (task.checks++ === 0) {
+        total++;
+        done++;
+      }
       if (!task.pending && /^\s*- \[ \] /.test(line)) {
         task.pending = true;
         done--;
@@ -75,29 +82,32 @@ export function sliceTaskProgress(plan: string, sliceNumber: number): TaskProgre
   return total ? { done, total, ...(next && { next }) } : undefined;
 }
 
-export function preflight(plan: string, ids: readonly string[], nested: boolean) {
-  if (nested) throw Error("Nested stage-runner is not allowed");
-  if (ids.slice(0, 2).includes(ids[2])) throw Error("Choose an independent verifier");
+export function preflight(plan: string, modelIds: readonly string[], nested: boolean): void {
+  if (nested) throw new Error("Nested stage-runner is not allowed");
+  if (modelIds.slice(0, 2).includes(modelIds[2])) throw new Error("Choose an independent verifier");
   const lines = unfencedLines(plan);
   let inPostPublication = false;
   for (const line of lines) {
     if (/^## /.test(line)) inPostPublication = /^## Post-publication validation\b/i.test(line);
-    if (/^### Slice 0+(?=:|\s*$)/.test(line)) throw Error("Slice 0 is invalid; slice numbers must be positive");
+    if (/^### Slice 0+(?=:|\s*$)/.test(line)) throw new Error("Slice 0 is invalid; slice numbers must be positive");
     if (inPostPublication && /^\s*- \[[ xX]\] /.test(line)) {
-      throw Error("Post-publication validation must use plain bullets, not checkboxes");
+      throw new Error("Post-publication validation must use plain bullets, not checkboxes");
     }
   }
   if (
     !lines.some((line) => /^\s*- \[ \] .+$/.test(line)) ||
     lines.some((line) => /^\*\*(?:In progress|Execution writer)\b/i.test(line)) ||
     lines.some((line) => /^\s*- \[[^ ]\] /.test(line))
-  )
-    throw Error("Start before the first plan task; finish started plans manually");
+  ) {
+    throw new Error("Start before the first plan task; finish started plans manually");
+  }
 }
 
-export function sliceBoundary(plan: string) {
+export function sliceBoundary(plan: string): boolean {
   const active = activeSlice(plan);
-  let inSlice = false, later = false, completed = false;
+  let inSlice = false;
+  let later = false;
+  let completed = false;
   for (const line of unfencedLines(plan)) {
     if (/^## /.test(line)) inSlice = false;
     if (/^### Slice\b/.test(line)) {
@@ -106,8 +116,12 @@ export function sliceBoundary(plan: string) {
       inSlice = true;
       if (number === active?.number) later = true;
     }
-    if (/^\s*\*\*In progress\b/i.test(line) ||
-        (/^\s*\*\*Execution writer\b/i.test(line) && (!inSlice || later))) return false;
+    if (
+      /^\s*\*\*In progress\b/i.test(line) ||
+      (/^\s*\*\*Execution writer\b/i.test(line) && (!inSlice || later))
+    ) {
+      return false;
+    }
     if (/^\s*- \[[^ ]\] /.test(line)) {
       if (!inSlice || later || !/^\s*- \[[xX]\] /.test(line)) return false;
       completed = true;

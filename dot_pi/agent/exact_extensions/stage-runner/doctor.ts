@@ -1,33 +1,26 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import { promisify } from "node:util";
+import { fetchDdtoolToken } from "../_shared/arp.ts";
+import { createGit, isDefaultBranch } from "../_shared/git.ts";
 import { qualifiedId } from "../_shared/model.ts";
+import { workExtensions } from "../_shared/pi-child.ts";
 import { getProfile } from "../_shared/profile.ts";
-import { fetchDdtoolToken } from "./_arp.ts";
-import { workExtensions } from "./_child.ts";
-import { isDefaultBranch } from "./_git.ts";
-import { lockPath, sanitizeControlChars } from "./_lock.ts";
-import { publisher } from "./_publish.ts";
+import { createPublisher, type PublicationTarget } from "../_shared/publish.ts";
+import { sanitizeControlChars } from "../_shared/stage-ui.ts";
+import { StageStore } from "./store.ts";
 
-const exec = promisify(execFile);
+const execFileAsync = promisify(execFile);
 
 export type DoctorStatus = "info" | "pass" | "warn" | "fail";
 export type DoctorCheck = { name: string; status: DoctorStatus; detail: string };
 export type DoctorReport = { ok: boolean; checks: DoctorCheck[] };
 
 export type ScopedModelLike = { provider: string; id: string };
-export type PublishedTargetSummary = {
-  profile: string;
-  repo: string;
-  branch: string;
-  login: string;
-  pr: string | null;
-  review: boolean;
-};
 
 export type DoctorInput = {
   cwd: string;
-  root: string;
+  dbPath: string;
   piVersion: string;
   scopedModels: ScopedModelLike[];
   env?: NodeJS.ProcessEnv;
@@ -36,29 +29,31 @@ export type DoctorInput = {
   checkRex: () => Promise<void>;
   checkArpToken?: (signal: AbortSignal) => Promise<void>;
   execCommand?: (bin: string, args: string[], cwd: string, signal?: AbortSignal) => Promise<string>;
-  inspectTarget?: (cwd: string, profilePath: string | undefined, env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<PublishedTargetSummary>;
+  inspectTarget?: (
+    cwd: string,
+    profilePath: string | undefined,
+    env: NodeJS.ProcessEnv,
+    signal: AbortSignal,
+  ) => Promise<PublicationTarget>;
   exists?: (filePath: string) => boolean;
-  realpath?: (filePath: string) => string;
 };
 
-function sanitize(value: unknown): string {
-  return sanitizeControlChars(String(value instanceof Error ? value.message : value))
-    .trim()
-    .slice(0, 240);
+function clean(value: unknown): string {
+  return sanitizeControlChars(value instanceof Error ? value.message : String(value), 240).trim();
 }
 
 function vendorOf(model: ScopedModelLike): string {
   const combined = `${model.provider}/${model.id}`.toLowerCase();
   if (combined.includes("anthropic") || combined.includes("claude")) return "anthropic";
   if (combined.includes("google") || combined.includes("gemini")) return "google";
-  if (combined.includes("openai") || combined.includes("gpt") || combined.includes("o1") || combined.includes("o3") || combined.includes("o4")) return "openai";
+  if (combined.includes("openai") || combined.includes("gpt") || /\bo[134]\b/.test(combined)) return "openai";
   return model.provider.toLowerCase();
 }
 
 async function defaultExec(bin: string, args: string[], cwd: string, signal?: AbortSignal): Promise<string> {
-  const { stdout } = await exec(bin, args, {
+  const { stdout } = await execFileAsync(bin, args, {
     cwd,
-    timeout: 5000,
+    timeout: 5_000,
     signal,
     killSignal: "SIGKILL",
     maxBuffer: 256 * 1024,
@@ -66,35 +61,30 @@ async function defaultExec(bin: string, args: string[], cwd: string, signal?: Ab
   return stdout.trim();
 }
 
-async function defaultInspectTarget(
-  cwd: string,
-  profilePath: string | undefined,
-  env: NodeJS.ProcessEnv,
-  signal: AbortSignal,
-): Promise<PublishedTargetSummary> {
-  const { target } = await publisher(cwd, profilePath, env, signal).inspect();
-  return target;
-}
-
 export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
   const env = input.env ?? process.env;
-  const signal = input.signal ?? AbortSignal.timeout(30000);
+  const signal = input.signal ?? AbortSignal.timeout(30_000);
   const runCmd = input.execCommand ?? defaultExec;
-  const inspectTarget = input.inspectTarget ?? defaultInspectTarget;
-  const checkArpToken = input.checkArpToken ?? (async (sig) => { await fetchDdtoolToken(env, sig); });
+  const inspectTarget =
+    input.inspectTarget ??
+    (async (cwd, profilePath, runEnv, sig) => (await createPublisher(cwd, profilePath, runEnv, sig).inspect()).target);
+  const checkArpToken =
+    input.checkArpToken ??
+    (async (sig) => {
+      await fetchDdtoolToken(env, sig);
+    });
   const exists = input.exists ?? fs.existsSync;
-  const realpath = input.realpath ?? fs.realpathSync;
 
   // 1. Pi version
   checks.push({ name: "Pi version", status: "info", detail: input.piVersion });
 
-  // 2. Rex connectivity and API revision
+  // 2. Rex connectivity
   try {
     await input.checkRex();
     checks.push({ name: "Rex", status: "pass", detail: "Local Rex verified (API revision >= 18)" });
   } catch (error) {
-    checks.push({ name: "Rex", status: "fail", detail: sanitize(error) });
+    checks.push({ name: "Rex", status: "fail", detail: clean(error) });
   }
 
   // 3. Scoped models
@@ -128,56 +118,57 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   let branch: string | undefined;
   let defaultBranch: string | undefined;
   try {
-    topLevel = await runCmd("git", ["rev-parse", "--show-toplevel"], input.cwd, signal);
+    const git = createGit(input.cwd, env);
+    topLevel = fs.realpathSync(await git.topLevel());
     try {
-      branch = await runCmd("git", ["symbolic-ref", "--short", "HEAD"], topLevel, signal);
+      branch = await git.branch();
     } catch {
       branch = undefined;
     }
-    try {
-      defaultBranch = (await runCmd("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], topLevel, signal)).replace(/^origin\//, "");
-    } catch {
-      if ((await runCmd("git", ["remote"], topLevel, signal)).split("\n").includes("origin"))
-        throw Error("Cannot establish origin default branch");
-      defaultBranch = "";
-    }
-    const status = await runCmd("git", ["status", "--porcelain=v1", "--untracked-files=all"], topLevel, signal);
-    const dirty = status.length > 0;
+    defaultBranch = await git.originDefaultBranch();
+    const dirty = !(await git.isClean());
     const onDefault = branch !== undefined && isDefaultBranch(branch, defaultBranch);
     if (!branch) {
       checks.push({ name: "Worktree", status: "warn", detail: `Detached HEAD in ${topLevel}${dirty ? " (dirty)" : ""}` });
     } else if (dirty) {
       checks.push({ name: "Worktree", status: "warn", detail: `Branch ${branch} has uncommitted changes` });
     } else if (onDefault) {
-      checks.push({ name: "Worktree", status: "warn", detail: `Clean checkout on default branch ${branch} (/stage-runner requires a feature branch; /stage-runner-design can create one)` });
+      checks.push({ name: "Worktree", status: "warn", detail: `Clean checkout on default branch ${branch} (/stage-runner requires a feature branch)` });
     } else {
       checks.push({ name: "Worktree", status: "pass", detail: `Clean feature branch ${branch}` });
     }
   } catch (error) {
-    checks.push({ name: "Worktree", status: "fail", detail: topLevel ? sanitize(error) : `Not a Git worktree: ${sanitize(error)}` });
+    checks.push({ name: "Worktree", status: "fail", detail: topLevel ? clean(error) : `Not a Git worktree: ${clean(error)}` });
   }
 
-  // 5. Worktree lock
+  // 5. Worktree lock (in SQLite)
   if (topLevel) {
     try {
-      let root: string | undefined;
-      try {
-        root = realpath(input.root);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      const lock = root === undefined ? undefined : lockPath(root, realpath(topLevel));
-      if (lock && exists(lock)) {
-        checks.push({ name: "Worktree lock", status: "fail", detail: `Lock file present: ${lock}` });
+      if (exists(input.dbPath)) {
+        const store = new StageStore(input.dbPath);
+        try {
+          const lock = store.getLock(topLevel);
+          if (lock) {
+            checks.push({
+              name: "Worktree lock",
+              status: "fail",
+              detail: `Lock held by run ${lock.runId} (pid ${lock.pid}, status ${lock.status})`,
+            });
+          } else {
+            checks.push({ name: "Worktree lock", status: "pass", detail: "No active or retained lock" });
+          }
+        } finally {
+          store.close();
+        }
       } else {
         checks.push({ name: "Worktree lock", status: "pass", detail: "No active or retained lock" });
       }
     } catch (error) {
-      checks.push({ name: "Worktree lock", status: "fail", detail: sanitize(error) });
+      checks.push({ name: "Worktree lock", status: "fail", detail: clean(error) });
     }
   }
 
-  // 6. Commit signing readiness
+  // 6. Commit signing
   if (topLevel) {
     let gpgSign = "";
     try {
@@ -197,32 +188,38 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
       try {
         if (format === "ssh") {
           const keys = await runCmd("ssh-add", ["-L"], topLevel, signal);
-          if (!keys) throw Error("No SSH keys loaded in agent");
+          if (!keys) throw new Error("No SSH keys loaded in agent");
           checks.push({ name: "Commit signing", status: "pass", detail: "SSH signing agent reachable" });
         } else {
           await runCmd("gpg-connect-agent", ["/bye"], topLevel, signal);
           checks.push({ name: "Commit signing", status: "pass", detail: "GPG signing agent reachable" });
         }
       } catch (error) {
-        checks.push({ name: "Commit signing", status: "fail", detail: `${format.toUpperCase()} signing enabled but agent check failed: ${sanitize(error)}` });
+        checks.push({
+          name: "Commit signing",
+          status: "fail",
+          detail: `${format.toUpperCase()} signing enabled but agent check failed: ${clean(error)}`,
+        });
       }
     }
   }
 
-  // 7. Profile & GitHub publication target
-  let profile = "unknown";
+  // 7. Profile, work extensions, GitHub target & ARP auth
+  let profile: string;
   try {
     profile = getProfile(env, input.profilePath);
   } catch (error) {
-    checks.push({ name: "GitHub target", status: "fail", detail: `Invalid profile: ${sanitize(error)}` });
+    checks.push({ name: "GitHub target", status: "fail", detail: `Invalid profile: ${clean(error)}` });
     return { ok: checks.every((c) => c.status !== "fail"), checks };
   }
 
   if (profile === "work") {
-    const missing = workExtensions(env, false).filter(file => !exists(file));
-    checks.push(missing.length
-      ? { name: "Work extensions", status: "fail", detail: `Missing: ${missing.join(", ")}` }
-      : { name: "Work extensions", status: "pass", detail: "dd-ai-gateway and pi-client-session-id are installed" });
+    const missing = workExtensions(env, false).filter((file) => !exists(file));
+    checks.push(
+      missing.length
+        ? { name: "Work extensions", status: "fail", detail: `Missing: ${missing.join(", ")}` }
+        : { name: "Work extensions", status: "pass", detail: "dd-ai-gateway and pi-client-session-id are installed" },
+    );
   }
 
   if (topLevel && defaultBranch !== undefined) {
@@ -251,11 +248,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
           }
         }
       } catch (error) {
-        checks.push({
-          name: "GitHub target",
-          status: "fail",
-          detail: `${profile} profile · ${sanitize(error)}`,
-        });
+        checks.push({ name: "GitHub target", status: "fail", detail: `${profile} profile · ${clean(error)}` });
       }
     }
   }
@@ -265,9 +258,8 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
 
 export function formatDoctorReport(report: DoctorReport): string {
   const tag: Record<DoctorStatus, string> = { info: "[INFO]", pass: "[PASS]", warn: "[WARN]", fail: "[FAIL]" };
-  const lines = [
+  return [
     report.ok ? "Stage runner doctor: ready" : "Stage runner doctor: issues found",
     ...report.checks.map((c) => `${tag[c.status]} ${c.name}: ${c.detail}`),
-  ];
-  return lines.join("\n");
+  ].join("\n");
 }

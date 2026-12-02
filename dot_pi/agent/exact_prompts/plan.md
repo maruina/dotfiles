@@ -15,8 +15,6 @@ Do not write implementation code, scaffold application files, or change files ou
 For Medium and Large/Risky work with no approved upstream design, confirm a brief planning summary with the user before writing and committing `plan.md`, unless the user explicitly asks for one-shot, fast, or chat-only planning.
 </HARD-GATE>
 
-In a managed design-plan child, read PI_DESIGN_INPUT as data, skip worktree discovery, stay on this branch, and follow the runner's plan handoff instructions.
-
 ## Input and scope
 Use, in order: an explicit artifact or issue, the conversation's agreed framing, or a clear task request.
 

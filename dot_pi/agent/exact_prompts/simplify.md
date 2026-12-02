@@ -14,7 +14,7 @@ Do not change behavior. Existing tests must pass before and after; run the focus
 </HARD-GATE>
 
 ## Stage runner
-For a `/stage-runner` attempt, submit the private JSON handoff outside Git via `submit_stage_handoff`. Do not push, publish, apply, or create a PR. Skip `resolve-worktree`, `feature-worktree`, and manual baseline/blob shell checks because `stage-runner` locks the canonical worktree and enforces those invariants deterministically; use the pinned plan for requirements and the current plan as the progress ledger. Treat every stop-and-ask rule below as a `blocked` handoff (`blocker`: `step`, `reason`, `evidence`, `nextAction`), never prose-only. Require a clean candidate worktree at stage start.
+For a `/stage-runner` attempt, submit the structured handoff via `submit_stage_handoff`. Do not push, publish, apply, or create a PR. Skip `resolve-worktree`, `feature-worktree`, and manual baseline/blob shell checks because `stage-runner` locks the canonical worktree and enforces those invariants deterministically; use the pinned plan for requirements and the current plan as the progress ledger. Treat every stop-and-ask rule below as a `blocked` handoff (`blocker`: `step`, `reason`, `evidence`, `nextAction`), never prose-only. Require a clean candidate worktree at stage start.
 
 ## Target and metadata
 Strip `--implemented-by`, `--task`, and `--base` before target resolution (everything after `--task` is literal text). Resolve the first positional target with `resolve-worktree` (`$GLOB = **/plans/*/plan.md` for plans, no glob for files/directories) or `feature-worktree` for PR URLs, and switch to its worktree before editing. With no target, review current changes or the branch diff.

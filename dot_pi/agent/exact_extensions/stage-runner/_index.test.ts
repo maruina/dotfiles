@@ -6,7 +6,123 @@ import os from "node:os";
 import path from "node:path";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildDesignBrief, createDesignWorktree, deriveDesignBranch, inspectDesignBranch, validateFeatureBranchName } from "./_design.ts";
-import stageRunner, { phaseDisplay, trackPublishedPr } from "./index.ts";
+import stageRunner, { chooseStageModels, parsePlanCommandArgs, phaseDisplay, trackPublishedPr } from "./index.ts";
+
+const usage = "/stage-runner <plan-path>";
+
+test("parses stage model flags around a quoted plan path", () => {
+  const expected = { target: "/tmp/my plan/plan.md", overrides: {
+    execute: "p/writer:medium", simplify: "bedrock/model-v1:0:off", verify: "p/reviewer:low",
+  } };
+  for (const quote of ["'", '"']) {
+    const target = `${quote}${expected.target}${quote}`;
+    assert.deepEqual(parsePlanCommandArgs(`--execute p/writer:medium ${target} --simplify=bedrock/model-v1:0:off --verify p/reviewer:low`, usage), expected);
+  }
+  assert.deepEqual(parsePlanCommandArgs("plan.md", usage), { target: "plan.md", overrides: {} });
+});
+
+const invalidPlanArgs = [
+  ["/tmp/my plan/plan.md", /Unexpected argument/],
+  ['"/tmp/unterminated', /Unterminated quote/],
+  ["plan.md --execute --simplify x", /Missing value for --execute/],
+  ["plan.md --execute=--other:x", /Missing value for --execute/],
+  ["plan.md --unknown foo", /Unknown flag/],
+  ["plan.md --execute p/writer:off --execute=p/writer:off", /Duplicate flag/],
+  ["plan.md extra", /Unexpected argument/],
+  ["plan.md --verify p/reviewer", /--verify requires/],
+  ["plan.md --verify :off", /--verify requires/],
+  ["plan.md --verify p/reviewer:", /--verify requires/],
+  ["--execute p/writer:off", /Missing target/],
+] as const;
+
+test("rejects malformed arguments with the command usage", () => {
+  for (const [arg, error] of invalidPlanArgs) {
+    assert.throws(() => parsePlanCommandArgs(arg, usage), (reason: Error) => {
+      assert.match(reason.message, error);
+      assert.ok(reason.message.includes(usage));
+      return true;
+    });
+  }
+});
+
+function modelContext(...selections: string[]) {
+  const prompts: string[] = [];
+  const ctx = {
+    scopedModels: [
+      { model: { provider: "p", id: "writer", reasoning: true } },
+      { model: { provider: "bedrock", id: "model-v1:0", reasoning: false } },
+      { model: { provider: "p", id: "reviewer", reasoning: true } },
+    ],
+    ui: { select: async (prompt: string) => {
+      prompts.push(prompt);
+      assert.ok(selections.length, `Unexpected picker: ${prompt}`);
+      return selections.shift();
+    } },
+  } as unknown as Parameters<typeof chooseStageModels>[0];
+  return { ctx, prompts, signal: new AbortController().signal };
+}
+
+const modelOverrides = { execute: "p/writer:medium", simplify: "bedrock/model-v1:0:off", verify: "p/reviewer:low" };
+
+test("supplied stage flags skip pickers and support colon IDs and non-reasoning models", async () => {
+  const { ctx, signal, prompts } = modelContext();
+  assert.deepEqual(await chooseStageModels(ctx, signal, modelOverrides, []), {
+    execute: { provider: "p", id: "writer", thinking: "medium" },
+    simplify: { provider: "bedrock", id: "model-v1:0", thinking: "off" },
+    verify: { provider: "p", id: "reviewer", thinking: "low" },
+  });
+  assert.deepEqual(prompts, []);
+});
+
+test("only omitted stages use the interactive pickers", async () => {
+  const { ctx, signal, prompts } = modelContext("bedrock/model-v1:0", "off", "p/reviewer", "low");
+  const models = await chooseStageModels(ctx, signal, { execute: modelOverrides.execute }, []);
+  assert.equal(models?.verify.id, "reviewer");
+  assert.deepEqual(prompts, ["Select simplify model", "Select simplify thinking level", "Select verify model", "Select verify thinking level"]);
+});
+
+test("rejects invalid supplied choices before opening any picker", async () => {
+  const { ctx, signal, prompts } = modelContext();
+  await assert.rejects(chooseStageModels(ctx, signal, { verify: "p/missing:off" }, []), /verify.*p\/missing.*scoped/);
+  await assert.rejects(chooseStageModels(ctx, signal, { simplify: "bedrock/model-v1:0:low" }, []), /simplify.*low.*bedrock/);
+  await assert.rejects(chooseStageModels(ctx, signal, { execute: modelOverrides.execute, verify: "p/writer:off" }, []), /verify.*p\/writer.*independent/);
+  await assert.rejects(chooseStageModels(ctx, signal, { simplify: modelOverrides.simplify, verify: modelOverrides.simplify }, []), /verify.*bedrock.*independent/);
+  await assert.rejects(chooseStageModels(ctx, signal, { verify: modelOverrides.verify }, ["p/reviewer"]), /verify.*p\/reviewer.*independent/);
+  assert.deepEqual(prompts, []);
+});
+
+test("a supplied verifier cannot match an interactive writer", async () => {
+  const { ctx, signal, prompts } = modelContext("p/writer", "medium");
+  await assert.rejects(chooseStageModels(ctx, signal, { simplify: modelOverrides.simplify, verify: "p/writer:off" }, []), /verify.*p\/writer.*independent/);
+  assert.deepEqual(prompts, ["Select execute model", "Select execute thinking level"]);
+});
+
+test("both plan commands reject malformed flags before Rex or model pickers", async () => {
+  type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
+  const commands = new Map<string, Command>();
+  stageRunner({
+    registerEntryRenderer() {},
+    registerCommand(name: string, command: Command) { commands.set(name, command); },
+    exec: () => assert.fail("Invalid arguments must not call Rex"),
+    on() {},
+  } as unknown as ExtensionAPI);
+  for (const name of ["stage-runner", "stage-runner-resume"]) {
+    for (const [arg, reason] of invalidPlanArgs) {
+      const notifications: [string, string][] = [];
+      await commands.get(name)!.handler(arg, {
+        hasUI: true,
+        ui: {
+          notify: (...args: [string, string]) => notifications.push(args),
+          select: () => assert.fail("Invalid arguments must not select a model"),
+        },
+      } as unknown as Parameters<Command["handler"]>[1]);
+      assert.equal(notifications.length, 1);
+      assert.match(notifications[0][0], reason);
+      assert.ok(notifications[0][0].includes(`/${name} <`));
+      assert.equal(notifications[0][1], "error");
+    }
+  }
+});
 
 test("the checkpoint entry renders after reopening the invoking session", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stage-runner-display-"));
@@ -51,7 +167,7 @@ test("registers /stage-runner-resume and rejects paths before model selection", 
   const command = commands.get("stage-runner-resume");
   assert.ok(command);
   const reason = await new Promise<string>(resolve => {
-    void command.handler("../run-123", {
+    void command.handler("../run-123 --execute p/writer:off", {
       hasUI: true,
       ui: {
         notify: resolve,

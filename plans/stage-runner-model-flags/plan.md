@@ -17,6 +17,16 @@
 | `feature-worktree` | `prompt-required` | Required before writing `plan.md` | Created `maruina/stage-runner-model-flags` from `origin/main` via Worktrunk |
 | `write` | `skill-loader` | Drafting durable Markdown plan | Applied direct, concrete prose and exact symbol/file naming |
 
+### Execution
+| Skill | Source | Why loaded | How used |
+|---|---|---|---|
+| `skill-loader` | `prompt-required` | Required for execution | Selected skills and recorded execution provenance. |
+| `chezmoi` | `skill-loader` | Managed Pi source files | Kept changes in the worktree and used explicit target paths for previews. |
+| `cli-best-practices` | `skill-loader` | Slash-command flags and errors | Used explicit long flags and stage-specific usage errors. The operator approved reporting only the first argument error, as `parseArpReviewArgs()` does. |
+| `codebase-research` | `skill-loader` | Existing stage selection, resume, and publication paths | Traced scoped-model lookup, checkpoint writer exclusions, and the unchanged confirmation callback before editing. |
+| `write` | `skill-loader` | Documentation and the plan ledger | Used the exact command, flag, and confirmation names. |
+| `diataxis` | `skill-loader` | Operator how-to sections | Put model flag instructions in the start and resume procedures. |
+
 ## Implementation Contract
 ### Components Affected
 | Component | Files | Responsibility | Verification |
@@ -87,12 +97,18 @@ The system SHALL accept optional `--execute`, `--simplify`, and `--verify` flags
 **Traces to:** Requirement: Explicit model/thinking flags for `/stage-runner` and `/stage-runner-resume`
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_index.test.ts`
 
-- [ ] Install dependencies in `dot_pi/agent/` with `npm ci --ignore-scripts` if `dot_pi/agent/node_modules` is absent.
-- [ ] Add failing unit tests in `_index.test.ts` covering: `parsePlanCommandArgs()` (quoted paths with spaces, flags before/after target, `--flag=value`, unquoted path with spaces, unterminated quote, `--execute --simplify x` missing value, unknown/duplicate/extra-positional/missing-colon rejections), `chooseStageModels()` (all 3 flags with 0 `select()` calls, partial flags including interactive `execute` pick combined with `--verify` exclusion, `:off`-only model, unscoped model error, unsupported thinking error, excluded verifier error), and command handler tests verifying invalid flags notify an error before `checkRex` / `ctx.ui.select()` and valid `/stage-runner-resume` flags still reject invalid run IDs before model selection.
-- [ ] Implement `parsePlanCommandArgs(arg, usage)` (quote-aware tokenizer rejecting unterminated quotes and `--`-prefixed flag values), `resolveStageChoice(ctx, stage, spec, excluded)`, and `chooseStageModels(ctx, signal, overrides, writers)` in `index.ts`.
-- [ ] Update `runPlanCommand`, `handlePlanCommand`, `handleResumeCommand`, `canStart` usage strings, and command descriptions in `index.ts` to accept parsed stage overrides via `chooseStageModels()`, keeping `confirm()` unchanged.
-- [ ] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all tests and typecheck to pass.
-- [ ] Commit with `feat(stage-runner): support --execute, --simplify, and --verify flags`.
+**Execution writer:** openai/gpt-6.2-sol
+
+- [x] Install dependencies in `dot_pi/agent/` with `npm ci --ignore-scripts` if `dot_pi/agent/node_modules` is absent.
+- [x] Add failing unit tests in `_index.test.ts` covering: `parsePlanCommandArgs()` (quoted paths with spaces, flags before/after target, `--flag=value`, unquoted path with spaces, unterminated quote, `--execute --simplify x` missing value, unknown/duplicate/extra-positional/missing-colon rejections), `chooseStageModels()` (all 3 flags with 0 `select()` calls, partial flags including interactive `execute` pick combined with `--verify` exclusion, `:off`-only model, unscoped model error, unsupported thinking error, excluded verifier error), and command handler tests verifying invalid flags notify an error before `checkRex` / `ctx.ui.select()` and valid `/stage-runner-resume` flags still reject invalid run IDs before model selection.
+- [x] Implement `parsePlanCommandArgs(arg, usage)` (quote-aware tokenizer rejecting unterminated quotes and `--`-prefixed flag values), `resolveStageChoice(ctx, stage, spec, excluded)`, and `chooseStageModels(ctx, signal, overrides, writers)` in `index.ts`.
+- [x] Update `runPlanCommand`, `handlePlanCommand`, `handleResumeCommand`, `canStart` usage strings, and command descriptions in `index.ts` to accept parsed stage overrides via `chooseStageModels()`, keeping `confirm()` unchanged.
+- [x] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all tests and typecheck to pass.
+- [x] Commit with `feat(stage-runner): support --execute, --simplify, and --verify flags`.
+
+Execution notes:
+- The focused `_index.test.ts` run failed on the missing `chooseStageModels` export before implementation and passed all 16 tests after implementation.
+- The first `npm test` inherited `PI_STAGE_RUNNER_CHILD=1` and failed five tests that expect parent-session hooks. Run the required suites with `env -u PI_STAGE_RUNNER_CHILD` so those tests start in a parent environment. Child-specific tests still set their own environment. The first integration run also reached the tool's 240-second timeout; the retry runs to completion without that wrapper timeout.
 
 ### Task 2: Document CLI flags in `README.md` and `AGENTS.md`
 **Delivers:** Accurate documentation of optional `--execute`, `--simplify`, and `--verify` flags for `/stage-runner` and `/stage-runner-resume`.

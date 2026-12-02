@@ -1,0 +1,16 @@
+{{- if eq .profile "work" -}}
+#!/bin/bash
+set -euo pipefail
+
+repo="${HOME}/go/src/github.com/DataDog/datadog-pi-packages"
+agent_dir="${HOME}/.pi/agent"
+export PI_CODING_AGENT_DIR="$agent_dir"
+
+mise --cd / exec -- node "$repo/scripts/install-package-dependencies.mjs" "$repo/packages/cost-router"
+
+# deliberate: seed once, then preserve the local selection rather than replace it on apply.
+# Run the checkout's refresh-models CLI when you need a newer catalog.
+if ! jq -e 'any(.providers | to_entries[]; (.key | startswith("ai-gw-")) and (.value.models | length > 0))' "$agent_dir/models.json" >/dev/null; then
+  mise --cd / exec -- node "$repo/packages/refresh-models/bin/refresh-models.mjs" preset datadog-golden
+fi
+{{- end }}

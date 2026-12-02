@@ -1,4 +1,8 @@
-{{- if eq .profile "work" -}}
+#!/bin/sh
+set -eu
+
+managed=$(cat <<'JSON'
+{{- if eq .profile "work" }}
 {
   "providers": {
     "anthropic": {
@@ -60,7 +64,7 @@
   }
 }
 {{ end -}}
-{{- if eq .profile "personal" -}}
+{{- if eq .profile "personal" }}
 {
   "providers": {
     "typesafe": {
@@ -156,4 +160,17 @@
     }
   }
 }
-{{- end -}}
+{{- end }}
+JSON
+)
+{{- if eq .profile "work" }}
+
+# Keep the generated Gateway catalog separate from the managed provider overrides.
+jq -s --argjson managed "$managed" '
+  (.[0].providers // {} | with_entries(select(.key | startswith("ai-gw-")))) as $gateway |
+  $managed | .providers += $gateway
+'
+{{- else }}
+
+printf '%s\n' "$managed"
+{{- end }}

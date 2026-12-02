@@ -12,16 +12,20 @@ type Catalog = {
 
 type SessionStartHandler = ExtensionHandler<SessionStartEvent>;
 
-function renderedCatalog(): Catalog {
+function renderedCatalog(input?: Catalog): Catalog {
   const extensionDirectory = dirname(fileURLToPath(import.meta.url));
   const repositoryRoot = resolve(extensionDirectory, "../../../..");
-  const templatePath = resolve(repositoryRoot, "dot_pi/agent/models.json.tmpl");
+  const templatePath = resolve(repositoryRoot, "dot_pi/agent/modify_models.json.tmpl");
   if (existsSync(templatePath)) {
     const rendered = execFileSync("chezmoi", ["--source", repositoryRoot, "execute-template"], {
       encoding: "utf8",
       input: readFileSync(templatePath, "utf8"),
     });
-    return JSON.parse(rendered) as Catalog;
+    const catalog = execFileSync("sh", ["-c", rendered], {
+      encoding: "utf8",
+      input: input ? JSON.stringify(input) : "",
+    });
+    return JSON.parse(catalog) as Catalog;
   }
   return JSON.parse(readFileSync(resolve(extensionDirectory, "../../models.json"), "utf8")) as Catalog;
 }
@@ -100,22 +104,24 @@ test("rendered Gateway providers carry the attribution overlay and Claude compat
   });
 });
 
-test("cutover catalog uses stock providers with headers-only overlays", () => {
+test("catalog uses stock providers with headers-only overlays", () => {
   const catalog = renderedCatalog();
   for (const provider of ["anthropic", "openai", "google", "baseten", "typesafe"]) {
     assert.equal(catalog.providers[provider].baseUrl, undefined, `${provider} must use the package base URL`);
     assert.equal(catalog.providers[provider].apiKey, undefined, `${provider} must use the package API key`);
   }
-  for (const provider of [
-    "ai-gw-openai",
-    "ai-gw-google",
-    "ai-gw-anthropic-200k",
-    "ai-gw-anthropic-1m",
-    "ai-gw-logical",
-    "ai-gw-baseten",
-  ]) {
-    assert.equal(catalog.providers[provider], undefined, `${provider} must be removed after cutover`);
+});
+
+test("catalog preserves generated Gateway providers on apply", (t) => {
+  const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+  if (!existsSync(resolve(repositoryRoot, "dot_pi/agent/modify_models.json.tmpl"))) {
+    t.skip("requires the chezmoi source template");
+    return;
   }
+  const provider = { baseUrl: "https://example.invalid" };
+  const catalog = renderedCatalog({ providers: { "ai-gw-openai": provider, unmanaged: provider } });
+  assert.deepEqual(catalog.providers["ai-gw-openai"], provider);
+  assert.equal(catalog.providers.unmanaged, undefined);
 });
 
 test("an environment-backed session-id header requires the extension entrypoint", () => {

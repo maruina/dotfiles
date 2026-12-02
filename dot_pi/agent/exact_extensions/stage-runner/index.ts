@@ -1,8 +1,10 @@
+import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { VERSION, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text, type Terminal } from "@earendil-works/pi-tui";
 import { ArpOperatorError } from "../_shared/arp.ts";
+import { createGit } from "../_shared/git.ts";
 import { qualifiedId } from "../_shared/model.ts";
 import type { ModelChoice } from "../_shared/pi-child.ts";
 import { execRexJson, verifyLocalRexEndpoint, verifyLocalRexPeer } from "../_shared/rex.ts";
@@ -20,13 +22,14 @@ import {
 } from "../_shared/stage-ui.ts";
 import { formatDoctorReport, runDoctor } from "./doctor.ts";
 import { inspectResume, resumePlan, runPlan } from "./engine.ts";
+import { extractPlanWriters } from "./plan.ts";
 import { StageStore, type ResumableStage, type StageModels } from "./store.ts";
 
 type StageOverrides = Partial<Record<ResumableStage, string>>;
 
 const MODEL_SPEC = "<provider/model>:<thinking>";
 const STAGE_FLAGS = ` [--execute ${MODEL_SPEC}] [--simplify ${MODEL_SPEC}] [--verify ${MODEL_SPEC}]`;
-const PLAN_USAGE = `/stage-runner <plan-path>${STAGE_FLAGS}`;
+const PLAN_USAGE = `/stage-runner <plan-path> [--continue]${STAGE_FLAGS}`;
 const RESUME_USAGE = `/stage-runner-resume <run-id>${STAGE_FLAGS}`;
 
 function deadlineMs(name: string, fallback: number): number {
@@ -77,16 +80,27 @@ function* tokenizeArgs(arg: string, invalid: (reason: string) => Error): Generat
   if (started) yield token;
 }
 
-export function parsePlanCommandArgs(arg: string, usage: string): { target: string; overrides: StageOverrides } {
+export function parsePlanCommandArgs(
+  arg: string,
+  usage: string,
+  options?: { allowContinue?: boolean },
+): { target: string; overrides: StageOverrides; continueFromPlan: boolean } {
   const invalid = (reason: string) => new Error(`${reason}. Usage: ${usage}`);
   const tokens = tokenizeArgs(arg, invalid);
   const overrides: StageOverrides = {};
   let target: string | undefined;
+  let continueFromPlan = false;
 
   for (const token of tokens) {
     if (!token.startsWith("--")) {
       if (target !== undefined) throw invalid(`Unexpected argument: ${token}. Quote paths with spaces`);
       target = token;
+      continue;
+    }
+    if (token === "--continue") {
+      if (!options?.allowContinue) throw invalid(`Unknown flag: ${token}`);
+      if (continueFromPlan) throw invalid(`Duplicate flag: ${token}`);
+      continueFromPlan = true;
       continue;
     }
     const eq = token.indexOf("=");
@@ -102,7 +116,7 @@ export function parsePlanCommandArgs(arg: string, usage: string): { target: stri
     overrides[stage] = value;
   }
   if (!target?.trim()) throw invalid("Missing target");
-  return { target, overrides };
+  return { target, overrides, continueFromPlan };
 }
 
 export async function chooseStageModels(
@@ -292,11 +306,11 @@ export default function stageRunner(pi: ExtensionAPI): void {
   }
 
   pi.registerCommand("stage-runner", {
-    description: `Execute, simplify, verify, and publish an unstarted committed plan. ${PLAN_USAGE}`,
+    description: `Execute, simplify, verify, and publish a committed plan (add --continue for a partially completed or edited plan). ${PLAN_USAGE}`,
     handler: async (arg, ctx) => {
       let parsed: ReturnType<typeof parsePlanCommandArgs>;
       try {
-        parsed = parsePlanCommandArgs(arg, PLAN_USAGE);
+        parsed = parsePlanCommandArgs(arg, PLAN_USAGE, { allowContinue: true });
       } catch (error) {
         ctx.ui.notify(safeText(error, 1024), "error");
         return;
@@ -305,10 +319,23 @@ export default function stageRunner(pi: ExtensionAPI): void {
       const plan = path.resolve(ctx.cwd, parsed.target);
       runPlanWorkflow(
         ctx,
-        "Start stage runner and publish?",
+        parsed.continueFromPlan ? "Continue stage runner and publish?" : "Start stage runner and publish?",
         parsed.overrides,
-        async () => ({ writers: [] }),
-        (shared) => runPlan({ ...shared, cwd: path.dirname(plan), plan }),
+        async () => {
+          if (!parsed.continueFromPlan) return { writers: [] };
+          const planText = fs.readFileSync(plan, "utf8");
+          const git = createGit(path.dirname(plan));
+          const worktree = fs.realpathSync(await git.topLevel());
+          const branch = await git.branch();
+          const store = new StageStore(dbPath);
+          try {
+            const writers = [...new Set([...extractPlanWriters(planText), ...store.getBranchWriters(worktree, branch)])];
+            return { writers };
+          } finally {
+            store.close();
+          }
+        },
+        (shared) => runPlan({ ...shared, cwd: path.dirname(plan), plan, continueFromPlan: parsed.continueFromPlan }),
       );
     },
   });

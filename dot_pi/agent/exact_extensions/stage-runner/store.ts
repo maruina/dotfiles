@@ -370,6 +370,24 @@ export class StageStore {
     return row ? rowToRun(row) : undefined;
   }
 
+  getBranchWriters(worktree: string, branch: string): string[] {
+    const rows = this.db
+      .prepare("SELECT writers_json, simplified_by FROM runs WHERE worktree = ? AND branch = ?")
+      .all(worktree, branch) as Array<{ writers_json: string; simplified_by: string | null }>;
+    const writers = new Set<string>();
+    for (const row of rows) {
+      try {
+        for (const w of JSON.parse(row.writers_json) as unknown[]) {
+          if (typeof w === "string" && w) writers.add(w);
+        }
+      } catch {
+        // Ignore malformed historical writers_json.
+      }
+      if (row.simplified_by) writers.add(row.simplified_by);
+    }
+    return [...writers];
+  }
+
   updateRun(
     runId: string,
     patch: Partial<

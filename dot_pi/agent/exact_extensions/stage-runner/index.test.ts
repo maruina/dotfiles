@@ -22,6 +22,15 @@ test("parsePlanCommandArgs parses quoted paths and stage model flags", () => {
     /Duplicate flag/,
   );
   assert.throws(() => parsePlanCommandArgs("plans/a/plan.md --execute invalid", usage), /requires <provider\/model>:<thinking>/);
+
+  const cont = parsePlanCommandArgs("plans/a/plan.md --continue --verify google/gemini-4-neon:high", usage, { allowContinue: true });
+  assert.equal(cont.continueFromPlan, true);
+  assert.equal(cont.overrides.verify, "google/gemini-4-neon:high");
+  assert.throws(() => parsePlanCommandArgs("plans/a/plan.md --continue", usage), /Unknown flag: --continue/);
+  assert.throws(
+    () => parsePlanCommandArgs("plans/a/plan.md --continue --continue", usage, { allowContinue: true }),
+    /Duplicate flag: --continue/,
+  );
 });
 
 test("trackPublishedPr emits pr-status:track from typed published event without string scraping", () => {

@@ -886,3 +886,81 @@ if (cmd === "whoami") {
     h.cleanup();
   }
 });
+
+test("continueFromPlan continues from slice 2 after plan.md was edited mid-run, using merge-base and preserving prior writers", async () => {
+  const h = createHarness();
+  try {
+    const mainSha = git(h.repoDir, "rev-parse", "main");
+
+    // Simulate Slice 1 completed manually + plan.md edited with a new note (changing plan blob).
+    fs.writeFileSync(path.join(h.repoDir, "hello.txt"), "hello\n");
+    const editedPlan =
+      PLAN_TEXT.replace(
+        "- [ ] Add hello.txt",
+        "- [x] Add hello.txt\n**Execution writer:** `openai/gpt-5.4`",
+      ) + "\n<!-- edited after slice 1 -->\n";
+    fs.writeFileSync(h.planPath, editedPlan);
+    git(h.repoDir, "add", "hello.txt", "plans/demo/plan.md");
+    git(h.repoDir, "commit", "-m", "feat: slice 1 + plan edit");
+
+    // Verifier matching prior writer in plan.md must be rejected.
+    await assert.rejects(
+      () =>
+        runPlan({
+          cwd: h.repoDir,
+          plan: h.planPath,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          continueFromPlan: true,
+          models: {
+            execute: MODELS.execute,
+            simplify: MODELS.execute,
+            verify: { provider: "openai", id: "gpt-5.4", thinking: "high" },
+          },
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          env: h.env,
+          signal: AbortSignal.timeout(15_000),
+          confirm: async () => true,
+          onEvent: () => {},
+        }),
+      /did not write earlier slices/,
+    );
+
+    // Continuing with an independent verifier executes only Slice 2 -> simplify -> verify -> publish.
+    const runId = await runPlan({
+      cwd: h.repoDir,
+      plan: h.planPath,
+      dbPath: h.dbPath,
+      runsDir: h.runsDir,
+      continueFromPlan: true,
+      models: MODELS,
+      profilePath: h.profilePath,
+      executable: process.execPath,
+      prefix: [h.piBin],
+      env: h.env,
+      signal: AbortSignal.timeout(30_000),
+      confirm: async () => true,
+      onEvent: () => {},
+    });
+
+    const store = new StageStore(h.dbPath);
+    try {
+      const run = store.getRun(runId);
+      assert.equal(run?.status, "completed");
+      assert.equal(run?.baseSha, mainSha);
+      assert.ok(run?.writers.includes("openai/gpt-5.4"));
+      assert.ok(run?.writers.includes("anthropic/claude-opus-4-6"));
+      const attempts = store.listAttempts(runId);
+      assert.deepEqual(
+        attempts.map((a) => `${a.stage}:${a.status}`),
+        ["execute:accepted", "simplify:accepted", "verify:accepted"],
+      );
+    } finally {
+      store.close();
+    }
+  } finally {
+    h.cleanup();
+  }
+});

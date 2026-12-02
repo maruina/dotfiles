@@ -1,26 +1,26 @@
+import * as fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { PlanSlice, TaskProgress } from "../_shared/stage-ui.ts";
 
-export function unfencedLines(plan: string): string[] {
-  const lines: string[] = [];
-  let fence: string | undefined;
-  for (const line of plan.split(/\r?\n/)) {
-    // deliberate: Scan top-level Markdown only. Use a Markdown parser if plans need nested fences.
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
-      continue;
-    }
-    if (marker && (marker[1][0] === "~" || !marker[2].includes("`"))) {
-      fence = marker[1];
-      continue;
-    }
-    lines.push(line);
-  }
-  return lines;
-}
+type PlanParserModule = {
+  unfencedLines: (plan: string) => string[];
+  unchecked: (plan: string) => string[];
+  parseNextSlice: (plan: string) => { grouped: boolean; nextSlice: PlanSlice | null; remainingCount: number };
+  extractPlanWriters: (plan: string) => string[];
+};
 
-export const unchecked = (plan: string): string[] =>
-  unfencedLines(plan).filter((line) => /^\s*- \[ \] .+$/.test(line));
+const agentDir = path.resolve(import.meta.dirname, "../..");
+const parserPath = ["exact_scripts", "scripts"]
+  .map((dir) => path.join(agentDir, dir, "_plan-parser.mjs"))
+  .find((file) => fs.existsSync(file));
+if (!parserPath) throw new Error("Shared plan parser (_plan-parser.mjs) is missing");
+
+const sharedParser = (await import(pathToFileURL(parserPath).href)) as PlanParserModule;
+
+export const unfencedLines = (plan: string): string[] => sharedParser.unfencedLines(plan);
+export const unchecked = (plan: string): string[] => sharedParser.unchecked(plan);
+export const extractPlanWriters = (plan: string): string[] => sharedParser.extractPlanWriters(plan);
 
 export function completedTasks(before: readonly string[], after: readonly string[]): string[] {
   const counts = new Map<string, number>();
@@ -35,18 +35,11 @@ export function completedTasks(before: readonly string[], after: readonly string
 }
 
 export function activeSlice(plan: string): PlanSlice | undefined {
-  let slice: PlanSlice | undefined;
-  for (const line of unfencedLines(plan)) {
-    if (/^### Slice\b|^## /.test(line)) {
-      const heading = /^### Slice (\d+):\s*(.+)$/.exec(line);
-      const number = Number(heading?.[1]);
-      const title = heading?.[2].trim();
-      slice = title && Number.isSafeInteger(number) && number > 0 ? { number, title } : undefined;
-    } else if (slice && /^\s*- \[ \] .+$/.test(line)) {
-      return slice;
-    }
+  try {
+    return sharedParser.parseNextSlice(plan).nextSlice ?? undefined;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 export function sliceTaskProgress(plan: string, sliceNumber: number): TaskProgress | undefined {
@@ -82,10 +75,9 @@ export function sliceTaskProgress(plan: string, sliceNumber: number): TaskProgre
   return total ? { done, total, ...(next && { next }) } : undefined;
 }
 
-export function preflight(plan: string, modelIds: readonly string[], nested: boolean): void {
+function assertCommonPlanRules(lines: readonly string[], modelIds: readonly string[], nested: boolean): void {
   if (nested) throw new Error("Nested stage-runner is not allowed");
   if (modelIds.slice(0, 2).includes(modelIds[2])) throw new Error("Choose an independent verifier");
-  const lines = unfencedLines(plan);
   let inPostPublication = false;
   for (const line of lines) {
     if (/^## /.test(line)) inPostPublication = /^## Post-publication validation\b/i.test(line);
@@ -94,13 +86,51 @@ export function preflight(plan: string, modelIds: readonly string[], nested: boo
       throw new Error("Post-publication validation must use plain bullets, not checkboxes");
     }
   }
+}
+
+export function preflight(plan: string, modelIds: readonly string[], nested: boolean): void {
+  const lines = unfencedLines(plan);
+  assertCommonPlanRules(lines, modelIds, nested);
   if (
     !lines.some((line) => /^\s*- \[ \] .+$/.test(line)) ||
     lines.some((line) => /^\*\*(?:In progress|Execution writer)\b/i.test(line)) ||
     lines.some((line) => /^\s*- \[[^ ]\] /.test(line))
   ) {
-    throw new Error("Start before the first plan task; finish started plans manually");
+    throw new Error("Start before the first plan task; finish started plans manually or pass --continue");
   }
+}
+
+export function preflightContinue(
+  plan: string,
+  modelIds: readonly string[],
+  nested: boolean,
+  extraPriorWriters: readonly string[] = [],
+): { startStage: "execute" | "simplify"; writers: string[] } {
+  const lines = unfencedLines(plan);
+  assertCommonPlanRules(lines, modelIds, nested);
+  if (lines.some((line) => /^\s*\*\*In progress\b/i.test(line))) {
+    throw new Error("Cannot continue: plan has an **In progress** marker");
+  }
+
+  const writers = [...new Set([...extractPlanWriters(plan), ...extraPriorWriters])];
+  if (writers.includes(modelIds[2])) {
+    throw new Error("Choose an independent verifier who did not write earlier slices of this plan");
+  }
+
+  const remaining = unchecked(plan);
+  if (remaining.length > 0) {
+    if (!sliceBoundary(plan)) {
+      throw new Error(
+        "Cannot continue: plan must be at a clean completed slice boundary with remaining slices",
+      );
+    }
+    return { startStage: "execute", writers };
+  }
+
+  if (!lines.some((line) => /^\s*- \[[xX]\] /.test(line))) {
+    throw new Error("Cannot continue: plan has no completed tasks");
+  }
+  return { startStage: "simplify", writers };
 }
 
 export function sliceBoundary(plan: string): boolean {

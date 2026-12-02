@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeSlice, completedTasks, preflight, sliceBoundary, sliceTaskProgress, unchecked, unfencedLines } from "./plan.ts";
+import {
+  activeSlice,
+  completedTasks,
+  extractPlanWriters,
+  preflight,
+  preflightContinue,
+  sliceBoundary,
+  sliceTaskProgress,
+  unchecked,
+  unfencedLines,
+} from "./plan.ts";
 
 const SAMPLE_PLAN = `# Demo Plan
 
@@ -57,4 +67,44 @@ test("sliceBoundary and completedTasks detect clean slice completion", () => {
 
   const partialSlice1 = SAMPLE_PLAN.replace("- [ ] Create SQLite schema", "- [x] Create SQLite schema");
   assert.equal(sliceBoundary(partialSlice1), false);
+});
+
+test("extractPlanWriters and preflightContinue validate clean slice boundaries, simplify-ready plans, and writer independence", () => {
+  const afterSlice1 =
+    SAMPLE_PLAN
+      .replace("- [ ] Create SQLite schema", "- [x] Create SQLite schema")
+      .replace("- [ ] Add unit tests", "- [x] Add unit tests")
+      .replace("- [ ] Add loop", "- [x] Add loop\n**Execution writer:** `anthropic/claude-opus-4-6`");
+
+  assert.deepEqual(extractPlanWriters(afterSlice1), ["anthropic/claude-opus-4-6"]);
+  assert.deepEqual(preflightContinue(afterSlice1, ["openai/gpt-5.4", "openai/gpt-5.4", "google/gemini-4-neon"], false), {
+    startStage: "execute",
+    writers: ["anthropic/claude-opus-4-6"],
+  });
+
+  // Verifier matching plan writer is rejected
+  assert.throws(
+    () => preflightContinue(afterSlice1, ["openai/gpt-5.4", "openai/gpt-5.4", "anthropic/claude-opus-4-6"], false),
+    /did not write earlier slices/,
+  );
+
+  // Verifier matching extra prior writer (from SQLite history) is rejected
+  assert.throws(
+    () => preflightContinue(afterSlice1, ["openai/gpt-5.4", "openai/gpt-5.4", "google/gemini-4-neon"], false, ["google/gemini-4-neon"]),
+    /did not write earlier slices/,
+  );
+
+  // Partial slice is rejected
+  const partial = SAMPLE_PLAN.replace("- [ ] Create SQLite schema", "- [x] Create SQLite schema");
+  assert.throws(
+    () => preflightContinue(partial, ["a/1", "b/2", "c/3"], false),
+    /clean completed slice boundary/,
+  );
+
+  // All tasks checked -> starts at simplify
+  const allDone = afterSlice1.replace("- [ ] Update README", "- [x] Update README");
+  assert.deepEqual(preflightContinue(allDone, ["a/1", "b/2", "c/3"], false), {
+    startStage: "simplify",
+    writers: ["anthropic/claude-opus-4-6"],
+  });
 });

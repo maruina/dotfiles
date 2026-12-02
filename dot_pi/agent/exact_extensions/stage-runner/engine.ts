@@ -29,7 +29,7 @@ import {
 } from "../_shared/publish.ts";
 import { safeText, type EngineEvent, type Phase, type PlanSlice } from "../_shared/stage-ui.ts";
 import { DraftError, preparePrDraft } from "./draft.ts";
-import { activeSlice, completedTasks, preflight, sliceBoundary, sliceTaskProgress, unchecked, unfencedLines } from "./plan.ts";
+import { activeSlice, completedTasks, preflight, preflightContinue, sliceBoundary, sliceTaskProgress, unchecked, unfencedLines } from "./plan.ts";
 import { buildRecoveryArgv, openRecoveryPane } from "./recovery.ts";
 import { runStartupRebase } from "./startup.ts";
 import {
@@ -47,6 +47,7 @@ export type EngineOptions = {
   dbPath: string;
   runsDir: string;
   models: StageModels;
+  continueFromPlan?: boolean;
   signal: AbortSignal;
   onEvent: (event: EngineEvent) => void;
   confirm: (target: string, signal: AbortSignal) => Promise<boolean>;
@@ -906,7 +907,8 @@ export async function inspectResume(params: {
     if (!(await git.isAncestor(run.baseSha, head))) {
       throw new Error("Checkpoint HEAD is not a descendant of recorded baseline");
     }
-    if ((await git.revParse(`${run.baseSha}:${run.planRel}`)) !== run.planBlob) {
+    const planRef = (await git.isAncestor(run.originalHead, run.baseSha)) ? run.baseSha : run.originalHead;
+    if ((await git.revParse(`${planRef}:${run.planRel}`)) !== run.planBlob) {
       throw new Error("Recorded plan blob no longer matches baseline");
     }
 
@@ -965,22 +967,6 @@ async function executeEngine(
   const planBlob = resume?.planBlob ?? checkpointBlob;
   const initialPlanText = await git.show(checkpointBlob);
 
-  if (!resume) {
-    preflight(
-      initialPlanText,
-      [modelId(options.models.execute), modelId(options.models.simplify), modelId(options.models.verify)],
-      (options.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1",
-    );
-  } else {
-    const verifier = modelId(options.models.verify);
-    const priorWriters = new Set(resume.writers);
-    if (resume.nextStage === "execute") priorWriters.add(modelId(options.models.execute));
-    const simplifier = resume.nextStage === "verify" ? resume.simplifiedBy : modelId(options.models.simplify);
-    if (priorWriters.has(verifier) || modelId(options.models.execute) === verifier || simplifier === verifier) {
-      throw new Error("Choose an independent verifier who did not write this feature");
-    }
-  }
-
   const runId = newRunId();
   const sessionRoot = path.join(options.runsDir, runId);
   fs.mkdirSync(sessionRoot, { recursive: true, mode: 0o700 });
@@ -998,6 +984,29 @@ async function executeEngine(
   const emit = (event: EngineEvent) => options.onEvent(event);
 
   try {
+    let continueStartStage: ResumableStage = "execute";
+    let continueWriters: string[] = [];
+    if (!resume) {
+      const modelIds = [modelId(options.models.execute), modelId(options.models.simplify), modelId(options.models.verify)];
+      const nested = (options.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1";
+      if (options.continueFromPlan) {
+        const branchWriters = store.getBranchWriters(cwd, branch);
+        const checked = preflightContinue(initialPlanText, modelIds, nested, branchWriters);
+        continueStartStage = checked.startStage;
+        continueWriters = checked.writers;
+      } else {
+        preflight(initialPlanText, modelIds, nested);
+      }
+    } else {
+      const verifier = modelId(options.models.verify);
+      const priorWriters = new Set(resume.writers);
+      if (resume.nextStage === "execute") priorWriters.add(modelId(options.models.execute));
+      const simplifier = resume.nextStage === "verify" ? resume.simplifiedBy : modelId(options.models.simplify);
+      if (priorWriters.has(verifier) || modelId(options.models.execute) === verifier || simplifier === verifier) {
+        throw new Error("Choose an independent verifier who did not write this feature");
+      }
+    }
+
     store.acquireLock(cwd, runId);
     lockAcquired = true;
 
@@ -1011,18 +1020,31 @@ async function executeEngine(
     if (!resume) {
       pinnedBase = await publisher.pinBase(target.base);
     }
-    const needsRebase = pinnedBase !== null && !(await git.isAncestor(pinnedBase, originalHead));
+    const needsRebase = !options.continueFromPlan && pinnedBase !== null && !(await git.isAncestor(pinnedBase, originalHead));
     if (needsRebase && remoteHead !== "absent" && !(await git.isAncestor(remoteHead, originalHead))) {
       throw new Error(`Startup rebase stopped: remote-only commits at ${remoteHead}; no remote write`);
     }
-    if (resume && remoteHead !== "absent" && !(await git.isAncestor(remoteHead, originalHead))) {
+    if ((resume || options.continueFromPlan) && remoteHead !== "absent" && !(await git.isAncestor(remoteHead, originalHead))) {
       throw new Error(`Remote feature ref ${remoteHead} is not an ancestor of checkpoint ${originalHead}`);
     }
+
+    const baseSha = resume
+      ? resume.baseSha
+      : options.continueFromPlan && pinnedBase
+        ? await git.mergeBase(pinnedBase, originalHead)
+        : originalHead;
+
+    const continueSlice = options.continueFromPlan ? activeSlice(initialPlanText) : undefined;
+    const continueLabel = continueSlice
+      ? `Slice ${continueSlice.number} (${continueSlice.title})`
+      : continueStartStage;
 
     const decision =
       (resume
         ? `${planPath}: resume ${resume.id} at ${originalHead} without rebasing or force-pushing. `
-        : `${planPath}: pinned ${target.base} at ${pinnedBase}. `) +
+        : options.continueFromPlan
+          ? `${planPath}: continue from ${continueLabel} at ${originalHead} (feature baseline ${baseSha}; prior writers: ${continueWriters.join(", ") || "none"}) without rebasing or force-pushing. `
+          : `${planPath}: pinned ${target.base} at ${pinnedBase}. `) +
       (needsRebase ? "Rebase and check the plan before slice 1. " : "") +
       (needsRebase && remoteHead !== "absent"
         ? `If the rebase rewrites the remote head, force-push ${branch} with a lease on ${remoteHead} before slice 1. Cancellation does not undo the push. `
@@ -1042,8 +1064,13 @@ async function executeEngine(
       throw new Error("Candidate changed during confirmation");
     }
 
-    const startStage: ResumableStage = resume?.nextStage ?? "execute";
-    const writers = [...new Set([...(resume?.writers ?? []), ...(startStage === "execute" ? [modelId(options.models.execute)] : [])])];
+    const startStage: ResumableStage = resume?.nextStage ?? continueStartStage;
+    const writers = [
+      ...new Set([
+        ...(resume?.writers ?? continueWriters),
+        ...(startStage === "execute" ? [modelId(options.models.execute)] : []),
+      ]),
+    ];
 
     let run = store.createRun({
       id: runId,
@@ -1055,7 +1082,7 @@ async function executeEngine(
       planBlob,
       branch,
       baseBranch: target.base,
-      baseSha: resume?.baseSha ?? originalHead,
+      baseSha,
       originalHead,
       currentHead: originalHead,
       pinnedBase,

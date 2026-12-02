@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, globSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { getGhTokenSync, parseGitHubOwnerRepo, scrubbedGhEnv, selectGitHubLogin } from './_github.mjs';
+import { parseNextSlice, unfencedLinesWithNumbers as unfencedLines } from './_plan-parser.mjs';
 
 class CliError extends Error {
   constructor(code, message, exitCode = 1) { super(message); this.code = code; this.exitCode = exitCode; }
@@ -78,25 +79,6 @@ function compare(a, b) {
   if ([a, b].some(value => !value || value.schemaVersion !== 1 || fields.some(field => !(field in value)))) throw new CliError('invalid_snapshot', 'Invalid snapshot');
   const deltas = fields.filter(field => JSON.stringify(a[field]) !== JSON.stringify(b[field]));
   return { schemaVersion: 1, match: deltas.length === 0, deltas };
-}
-function unfencedLines(content) {
-  const result = [];
-  let fence = null;
-  const raw = content.split(/\r?\n/);
-  for (let i = 0; i < raw.length; i++) {
-    const line = raw[i];
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = null;
-      continue;
-    }
-    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
-      fence = marker[1];
-      continue;
-    }
-    result.push({ line, lineNumber: i + 1 });
-  }
-  return result;
 }
 function lintPlan(file) {
   if (!existsSync(file)) throw new CliError('missing_file', `Plan not found: ${file}`);
@@ -186,26 +168,13 @@ function nextSlice(root, file) {
   } catch {
     committed = false;
   }
-  const lines = unfencedLines(readFileSync(full, 'utf8'));
-  let grouped = false;
-  let currentSlice = null;
-  let nextSliceInfo = null;
-  let remainingCount = 0;
-  for (const { line } of lines) {
-    if (/^## /.test(line)) {
-      currentSlice = null;
-    } else if (/^### Slice 0+(?=:|\s*$)/.test(line)) {
-      throw new CliError('invalid_plan', 'Slice 0 is invalid; slice numbers must be positive');
-    } else if (/^### Slice (\d+):\s*(.+)$/.test(line)) {
-      grouped = true;
-      const m = /^### Slice (\d+):\s*(.+)$/.exec(line);
-      currentSlice = { number: Number(m[1]), title: m[2].trim() };
-    } else if (/^\s*- \[ \] .+$/.test(line)) {
-      remainingCount++;
-      if (!nextSliceInfo && currentSlice) nextSliceInfo = currentSlice;
-    }
+  let parsed;
+  try {
+    parsed = parseNextSlice(readFileSync(full, 'utf8'));
+  } catch (error) {
+    throw new CliError('invalid_plan', error instanceof Error ? error.message : String(error));
   }
-  return { schemaVersion: 1, path: full, committed, grouped, nextSlice: nextSliceInfo, remainingCount };
+  return { schemaVersion: 1, path: full, committed, ...parsed };
 }
 function resolveGhEnv(root) {
   try {

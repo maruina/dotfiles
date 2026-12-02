@@ -223,6 +223,82 @@ export function rexActivity(write: (sequence: string) => void) {
 
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
 type CommandContext = Parameters<Command>[1];
+type PlanStage = "execute" | "simplify" | "verify";
+type StageOverrides = Partial<Record<PlanStage, string>>;
+
+const modelSpec = "<provider/model>:<thinking>";
+const stageFlags = ` [--execute ${modelSpec}] [--simplify ${modelSpec}] [--verify ${modelSpec}]`;
+const planUsage = "/stage-runner <plan-path>" + stageFlags;
+const resumeUsage = "/stage-runner-resume <run-id>" + stageFlags;
+
+function* planCommandTokens(arg: string, invalid: (reason: string) => Error) {
+  let token = "", quote = "", started = false;
+  for (const char of arg) {
+    if (quote) {
+      if (char === quote) quote = "";
+      else token += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      started = true;
+    } else if (/\s/.test(char)) {
+      if (started) yield token;
+      token = "";
+      started = false;
+    } else {
+      started = true;
+      token += char;
+    }
+  }
+  if (quote) throw invalid("Unterminated quote");
+  if (started) yield token;
+}
+
+function splitModelSpec(spec: string) {
+  const separator = spec.lastIndexOf(":");
+  if (separator === -1) return;
+  const modelId = spec.slice(0, separator), thinking = spec.slice(separator + 1);
+  if (modelId.trim() && thinking.trim()) return { modelId, thinking };
+}
+
+export function parsePlanCommandArgs(arg: string, usage: string) {
+  const invalid = (reason: string) => Error(`${reason}. Usage: ${usage}`);
+  const tokens = planCommandTokens(arg, invalid);
+  const overrides: StageOverrides = {};
+  let target: string | undefined;
+  // deliberate: report the first argument error; collect errors if the command grows more flags.
+  for (const token of tokens) {
+    if (!token.startsWith("--")) {
+      if (target !== undefined) throw invalid(`Unexpected argument: ${token}. Quote paths with spaces`);
+      target = token;
+      continue;
+    }
+    const equals = token.indexOf("=");
+    const flag = equals === -1 ? token : token.slice(0, equals);
+    const stage = flag.slice(2);
+    if (stage !== "execute" && stage !== "simplify" && stage !== "verify") throw invalid(`Unknown flag: ${flag}`);
+    if (overrides[stage] !== undefined) throw invalid(`Duplicate flag: ${flag}`);
+    const value = equals === -1 ? tokens.next().value : token.slice(equals + 1);
+    if (!value || value.startsWith("--")) throw invalid(`Missing value for ${flag}`);
+    if (!splitModelSpec(value)) throw invalid(`${flag} requires ${modelSpec}`);
+    overrides[stage] = value;
+  }
+  if (!target?.trim()) throw invalid("Missing target");
+  return { target, overrides };
+}
+
+export function resolveStageChoice(ctx: CommandContext, stage: PlanStage, spec: string, excluded: string[]): Choice {
+  const parsed = splitModelSpec(spec);
+  if (!parsed) throw Error(`--${stage} requires ${modelSpec}`);
+  const { modelId, thinking } = parsed;
+  const model = ctx.scopedModels.find(({ model }) => qualifiedId(model.provider, model.id) === modelId)?.model;
+  if (!model) throw Error(`--${stage} model ${modelId} is not scoped to this session`);
+  if (excluded.includes(modelId)) throw Error(`--${stage} model ${modelId} must be independent of the writer models`);
+  const supported = getSupportedThinkingLevels(model);
+  if (!supported.some(level => level === thinking)) {
+    throw Error(`--${stage} thinking level ${thinking} is not supported by ${modelId}; use ${supported.join(", ")}`);
+  }
+  return { provider: model.provider, id: model.id, thinking };
+}
 
 async function selectModel(ctx: CommandContext, signal: AbortSignal, stage: string, label = stage, excluded: string[] = []): Promise<Choice | undefined> {
   signal.throwIfAborted();
@@ -235,6 +311,30 @@ async function selectModel(ctx: CommandContext, signal: AbortSignal, stage: stri
   const model = available.find(model => qualifiedId(model.provider, model.id) === pick)!;
   const thinking = await ctx.ui.select("Select " + label + " thinking level", [...getSupportedThinkingLevels(model)], { signal });
   if (thinking) return { provider: model.provider, id: model.id, thinking };
+}
+
+export async function chooseStageModels(ctx: CommandContext, signal: AbortSignal, overrides: StageOverrides, writers: string[]) {
+  signal.throwIfAborted();
+  const explicit = (stage: PlanStage, excluded: string[] = []) => {
+    const spec = overrides[stage];
+    if (spec !== undefined) return resolveStageChoice(ctx, stage, spec, excluded);
+  };
+  const writerId = ({ provider, id }: Choice) => qualifiedId(provider, id);
+  const executeOverride = explicit("execute"), simplifyOverride = explicit("simplify");
+  // Reject conflicts with known writers before asking for any missing stage choices.
+  const excluded = [...writers];
+  if (executeOverride) excluded.push(writerId(executeOverride));
+  if (simplifyOverride) excluded.push(writerId(simplifyOverride));
+  const verifyOverride = explicit("verify", excluded);
+
+  const execute = executeOverride ?? await selectModel(ctx, signal, "execute");
+  if (!execute) return;
+  const simplify = simplifyOverride ?? await selectModel(ctx, signal, "simplify");
+  if (!simplify) return;
+  if (!executeOverride) excluded.push(writerId(execute));
+  if (!simplifyOverride) excluded.push(writerId(simplify));
+  const verify = verifyOverride ? explicit("verify", excluded) : await selectModel(ctx, signal, "verify", "verify", excluded);
+  if (verify) return { execute, simplify, verify };
 }
 
 export default function stageRunner(pi: ExtensionAPI) {
@@ -293,8 +393,8 @@ export default function stageRunner(pi: ExtensionAPI) {
     },
   });
   const root = path.join(os.homedir(), ".pi/agent/lifecycle-runs");
-  function canStart(ctx: CommandContext, usage: string, validArgument = true) {
-    if (!active && process.env.PI_STAGE_RUNNER_CHILD !== "1" && ctx.hasUI && validArgument) return true;
+  function canStart(ctx: CommandContext, usage: string) {
+    if (!active && process.env.PI_STAGE_RUNNER_CHILD !== "1" && ctx.hasUI) return true;
     ctx.ui.notify(`Use ${usage} in an idle interactive parent session`, "error");
     return false;
   }
@@ -425,21 +525,16 @@ export default function stageRunner(pi: ExtensionAPI) {
     });
   };
 
-  function runPlanCommand(ctx: CommandContext, title: string, savedWriters: () => string[],
+  function runPlanCommand(ctx: CommandContext, title: string, overrides: StageOverrides, savedWriters: () => string[],
     supervisePlan: (options: Omit<Parameters<typeof run>[0], "cwd" | "plan">) => Promise<string>) {
     runExclusive(ctx, true, false, async ({ signal, startDisplay, onEvent, confirm }) => {
       const writers = savedWriters();
       await checkRex(pi);
       startDisplay();
-      const execute = await selectModel(ctx, signal, "execute");
-      if (!execute) return;
-      const simplify = await selectModel(ctx, signal, "simplify");
-      if (!simplify) return;
-      const excluded = [...writers, qualifiedId(execute.provider, execute.id), qualifiedId(simplify.provider, simplify.id)];
-      const verify = await selectModel(ctx, signal, "verify", "verify", excluded);
-      if (!verify) return;
+      const models = await chooseStageModels(ctx, signal, overrides, writers);
+      if (!models) return;
       const evidence = await supervisePlan({
-        ...sharedOptions(ctx, signal), models: { execute, simplify, verify }, onEvent,
+        ...sharedOptions(ctx, signal), models, onEvent,
         confirm: (target, signal) => confirm(title, target, signal, "confirm"),
         approve: (changes, signal) => {
           activity.permission("approve");
@@ -450,27 +545,38 @@ export default function stageRunner(pi: ExtensionAPI) {
     });
   }
 
+  function planCommandArgs(arg: string, ctx: CommandContext, usage: string) {
+    try {
+      const parsed = parsePlanCommandArgs(arg, usage);
+      if (canStart(ctx, usage)) return parsed;
+    } catch (error) {
+      ctx.ui.notify(String(error).replace(/[^\x20-\x7e]/g, "?").slice(0, 1024), "error");
+    }
+  }
+
   const handlePlanCommand: Command = async (arg, ctx) => {
-    if (!canStart(ctx, "/stage-runner <plan-path>", !!arg.trim())) return;
-    runPlanCommand(ctx, "Start stage runner and publish?", () => [], options => {
-      const plan = path.resolve(ctx.cwd, arg.trim().replace(/^(['"])(.*)\1$/, "$2"));
+    const args = planCommandArgs(arg, ctx, planUsage);
+    if (!args) return;
+    runPlanCommand(ctx, "Start stage runner and publish?", args.overrides, () => [], options => {
+      const plan = path.resolve(ctx.cwd, args.target);
       return run({ ...options, cwd: path.dirname(plan), plan });
     });
   };
 
   const handleResumeCommand: Command = async (arg, ctx) => {
-    if (!canStart(ctx, "/stage-runner-resume <run-id>", !!arg.trim())) return;
-    const resume = { cwd: ctx.cwd, root, runId: arg.trim() };
-    runPlanCommand(ctx, "Resume stage runner and publish?", () => inspectResume(resume).writers,
+    const args = planCommandArgs(arg, ctx, resumeUsage);
+    if (!args) return;
+    const resume = { cwd: ctx.cwd, root, runId: args.target };
+    runPlanCommand(ctx, "Resume stage runner and publish?", args.overrides, () => inspectResume(resume).writers,
       options => runResume({ ...options, ...resume }));
   };
 
   pi.registerCommand("stage-runner", {
-    description: "Verify and publish an unstarted committed plan; check Agentic Review in the work profile",
+    description: `Verify and publish an unstarted committed plan; check Agentic Review in the work profile. ${planUsage}`,
     handler: handlePlanCommand,
   });
   pi.registerCommand("stage-runner-resume", {
-    description: "Resume an accepted execute checkpoint: /stage-runner-resume <run-id>",
+    description: `Resume an accepted execute checkpoint: ${resumeUsage}`,
     handler: handleResumeCommand,
   });
   pi.registerCommand("stage-runner-design", {

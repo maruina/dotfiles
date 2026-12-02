@@ -202,13 +202,12 @@ test("validateLifecyclePreflight enforces /verify requirements and model separat
   assert.equal(planAndPr.ok, false);
   assert.match(planAndPr.error, /not multiple/);
 
-  // Plan path without --simplified-by blocks.
+  // Plan path without --simplified-by is allowed because /simplify is optional.
   const noSimp = validateLifecyclePreflight(
     parseLifecycleCommand("/verify plans/x/plan.md --implemented-by anthropic/claude-opus-4-6"),
     verifier,
   );
-  assert.equal(noSimp.ok, false);
-  assert.match(noSimp.error, /--simplified-by/);
+  assert.deepEqual(noSimp, { ok: true });
 
   // Matching --implemented-by blocks with actionable /model + /new guidance.
   const sameAsImpl = validateLifecyclePreflight(

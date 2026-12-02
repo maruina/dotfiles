@@ -363,13 +363,6 @@ export function validateLifecyclePreflight(
     };
   }
 
-  if (hasPlan && parsed.simplifiedBy.length === 0) {
-    return {
-      ok: false,
-      error: "/verify preflight blocked: plan-backed verification requires --simplified-by <provider/model-id>.",
-    };
-  }
-
   if (currentModel) {
     const currentId = qualifiedId(currentModel.provider, currentModel.id);
     const matchedRoles: string[] = [];

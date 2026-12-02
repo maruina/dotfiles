@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { phaseDisplay } from "./index.ts";
-import { run, runResume } from "./_runner.ts";
+import { inspectResume, run, runResume } from "./_runner.ts";
 for (const [scenario, error] of Object.entries({
   clean: undefined,
   findings: /head 1 of 1.*head limit.*42, 43/i,
@@ -548,12 +548,14 @@ for (const failure of [
   "checkpoint-refusal",
   "resume-checkpoint",
   "resume-legacy-repeat",
+  "late-resume",
 ])
   test("real Git with fixture Pi: " + (failure || "complete"), async (t) => {
     const resumeCase = failure.startsWith("resume-");
     const legacy = failure === "resume-legacy-repeat";
     const checkpointRefusal = failure === "checkpoint-refusal";
-    const titled = !failure || resumeCase || checkpointRefusal;
+    const lateResume = failure === "late-resume";
+    const titled = !failure || resumeCase || checkpointRefusal || lateResume;
     const checkpointWarnings: string[] = [];
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "stage-test-"));
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -771,6 +773,7 @@ for (const failure of [
       now: () => (clock += 1000),
       onEvent: (event: import("./_runner.ts").RunnerEvent) => {
         display.onEvent(event);
+        if (lateResume && event.type === "phase" && event.phase === "simplify") controller.abort();
         if (checkpointRefusal) {
           if (event.type === "message") checkpointWarnings.push(event.message);
           if (event.type === "phase" && event.phase === "execute" && event.slice?.number === 2) controller.abort();
@@ -870,6 +873,7 @@ for (const failure of [
       fs.writeFileSync(startupFile, JSON.stringify({ base, verdict: { ...verdict, head: originalHead } }));
       await assert.rejects(runResume(resumeOptions), /invalid startup rebase baseline/i);
       fs.writeFileSync(startupFile, startupBytes);
+      fs.unlinkSync(path.join(firstDir, "state.json"));
       const interrupted = new AbortController();
       await assert.rejects(runResume({ ...resumeOptions, signal: interrupted.signal,
         models: { ...options.models, execute: { ...model, id: "middle" } },
@@ -889,6 +893,54 @@ for (const failure of [
       assert.equal(calls.filter(prompt => prompt.startsWith("Startup check:")).length, 1);
       assert.ok(calls.filter(prompt => prompt.startsWith("/execute ")).at(-1).includes(`current candidate ${checkpoint}`));
       assert.deepEqual(fs.readFileSync(startupFile), startupBytes);
+      return;
+    }
+    if (lateResume) {
+      await assert.rejects(result, /abort/i);
+      const [source] = fs.readdirSync(options.root);
+      const saved = { ...options, runId: source, signal: new AbortController().signal, onEvent: () => {} };
+      const checkpoint = inspectResume(saved);
+      assert.equal(checkpoint.nextStage, "simplify");
+      const recoveryWriter = { ...model, id: "recovery" };
+      const simplifier = { ...model, id: "simplifier" };
+      const models = { ...options.models, execute: recoveryWriter, simplify: simplifier };
+      await assert.rejects(runResume({ ...saved, models: { ...models, execute: models.verify } }), /independent verifier/i);
+      const stopVerify = new AbortController();
+      const entries: string[] = [];
+      const resumedDisplay = phaseDisplay(() => {}, entry => entries.push(entry), () => {});
+      t.after(() => resumedDisplay.finish("canceled"));
+      let resumedId = "";
+      const aborted = assert.rejects(runResume({ ...saved, models, signal: stopVerify.signal,
+        env: { ...options.env, FAIL: "hold-verify" }, onEvent: event => {
+          resumedDisplay.onEvent(event);
+          if (event.type === "run-start") resumedId = event.runId;
+        },
+      }), /abort/i);
+      try {
+        for (let i = 0; i < 500 && !fs.readFileSync(log, "utf8").includes("/verify '"); i++) await delay(10);
+        assert.match(fs.readFileSync(log, "utf8"), /\/verify '/);
+      } finally { stopVerify.abort(); await aborted; }
+      assert.equal(entries.at(-1), `To resume: /stage-runner-resume ${resumedId}`);
+      const verifyOptions = { ...saved, runId: resumedId, models: { ...models, simplify: models.verify } };
+      assert.notEqual(resumedId, source);
+      const verify = inspectResume(verifyOptions);
+      assert.equal(verify.nextStage, "verify");
+      assert.equal(verify.head, checkpoint.head);
+      assert.equal(verify.simplifiedBy, "p/simplifier");
+      assert.deepEqual(verify.writers, ["p/a"]);
+      const acceptFile = path.join(options.root, resumedId, "simplify-1", "accepted.json");
+      const acceptBytes = fs.readFileSync(acceptFile);
+      fs.writeFileSync(acceptFile, JSON.stringify({ ...JSON.parse(acceptBytes.toString()), simplifiedBy: "p/other" }));
+      assert.throws(() => inspectResume(verifyOptions), /provenance/i);
+      fs.writeFileSync(acceptFile, acceptBytes);
+      const dir = await runResume(verifyOptions);
+      const prompt = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").filter(line => line.includes("/verify '")).at(-1)!).at(-1);
+      assert.match(prompt, /--simplified-by 'p\/simplifier'/);
+      assert.match(prompt, /--implemented-by 'p\/a'/);
+      assert.doesNotMatch(prompt, /--implemented-by 'p\/recovery'/);
+      const state = JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8"));
+      assert.deepEqual(state.writers, ["p/a"]);
+      assert.equal(state.published.head, checkpoint.head);
       return;
     }
     if (resumeCase) {
@@ -918,12 +970,18 @@ for (const failure of [
         assert.equal(git("-C", cwd, "rev-parse", "HEAD").toString().trim(), checkpoint);
       };
       const sourceDir = path.dirname(path.dirname(accepted));
-      for (const marker of ["simplify-10", "verify-2", "published", "startup-stop.json"]) {
-        const file = path.join(sourceDir, marker);
-        fs.writeFileSync(file, "", { mode: 0o600 });
-        await refused(/progressed|startup stopped/i);
-        fs.unlinkSync(file);
+      const stateFile = path.join(sourceDir, "state.json");
+      const stateBytes = fs.readFileSync(stateFile);
+      for (const pointer of [true, false]) {
+        if (!pointer) fs.unlinkSync(stateFile);
+        for (const marker of ["simplify-10", "verify-2", "published", "draft", "arp-1", "startup-stop.json"]) {
+          const file = path.join(sourceDir, marker);
+          fs.writeFileSync(file, "", { mode: 0o600 });
+          await refused(/progressed|startup stopped/i);
+          fs.unlinkSync(file);
+        }
       }
+      fs.writeFileSync(stateFile, stateBytes, { mode: 0o600 });
       const runFile = path.join(sourceDir, "run.json");
       const runBytes = fs.readFileSync(runFile);
       fs.writeFileSync(runFile, JSON.stringify({ cwd, branch: "feature", startCommit: originalHead }));
@@ -945,8 +1003,29 @@ for (const failure of [
       await refused(/accepted\.json/i);
       fs.unlinkSync(newest);
       fs.writeFileSync(newest, "{}", { mode: 0o600 });
-      await refused(/invalid accepted execute checkpoint/i);
-      fs.writeFileSync(newest, oldEvidence);
+      await refused(/accepted\.json/i);
+      {
+        fs.unlinkSync(stateFile);
+        await refused(/invalid accepted execute checkpoint/i);
+        fs.writeFileSync(stateFile, stateBytes, { mode: 0o600 });
+        fs.unlinkSync(newest);
+        assert.equal(inspectResume(resumeOptions).nextStage, "execute");
+        const state = JSON.parse(stateBytes.toString());
+        for (const changes of [
+          { acceptedAttempt: null }, { acceptedAttempt: "simplify-1" }, { nextStage: "simplify" },
+          { currentHead: originalHead }, { branch: "other" },
+        ]) {
+          fs.writeFileSync(stateFile, JSON.stringify({ ...state, ...changes }));
+          await refused(/state\.json|checkpoint|unchecked/i);
+        }
+        fs.writeFileSync(stateFile, stateBytes);
+        fs.writeFileSync(accepted, JSON.stringify({ ...JSON.parse(oldEvidence), head: originalHead }));
+        await refused(/checkpoint/i);
+        fs.writeFileSync(accepted, oldEvidence);
+        // The original refusal fixtures below exercise selection by legacy attempt number.
+        fs.unlinkSync(stateFile);
+      }
+      fs.writeFileSync(newest, oldEvidence, { mode: 0o600 });
       const planFile = path.join(cwd, options.plan);
       const planText = fs.readFileSync(planFile, "utf8");
       for (const invalid of [planText.replace(/^### Slice .*\n/gm, ""), planText + "- [x] partial work\n",
@@ -962,6 +1041,9 @@ for (const failure of [
       fs.writeFileSync(path.join(sourceDir, "execute-2", "accepted.json"), JSON.stringify({
         ...JSON.parse(oldEvidence), head: originalHead,
       }), { mode: 0o600 });
+      fs.rmSync(newer, { recursive: true });
+      fs.unlinkSync(path.join(sourceDir, "execute-2", "accepted.json"));
+      fs.writeFileSync(stateFile, stateBytes, { mode: 0o600 });
       const dirty = path.join(cwd, "dirty");
       fs.writeFileSync(dirty, "dirty");
       await refused(/dirty/i);
@@ -1388,7 +1470,7 @@ for (const failure of [
       assert.equal(fs.readFileSync(path.join(options.root, bundle, "completed"), "utf8"), "VERIFIED");
     }
     if (!failure) {
-      assert.equal(summaries.filter(entry => entry.startsWith("To resume: ")).length, 1);
+      assert.equal(summaries.filter(entry => entry.startsWith("To resume: ")).length, 3);
       assert.ok(!summaries.some(entry => entry.startsWith("Cannot resume: ")));
       assert.match(stages.at(-1)!.at(-1)!, /Set "findings" to a flat JSON array of finding objects \(use \[\] when there are none\)/);
       for (const file of fs.readdirSync(options.root, { recursive: true, encoding: "utf8" })) {

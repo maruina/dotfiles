@@ -108,26 +108,6 @@ test('lint-plan validates task headings, Blocked by syntax, checkboxes, and rela
   assert.equal(r.data.errors.length, 4);
 });
 
-test('preflight-design checks clean Git status and Status: Approved at HEAD', t => {
-  const f = fixture(t);
-  f.put('plans/demo/design.md', '# Demo\nStatus: Draft\n');
-  f.commit('draft');
-  let r = f.run('preflight-design', 'plans/demo/design.md');
-  assert.equal(r.status, 1);
-  assert.equal(r.data.clean, true);
-  assert.equal(r.data.approved, false);
-
-  f.put('plans/demo/design.md', '# Demo\nStatus: Approved\n');
-  r = f.run('preflight-design', 'plans/demo/design.md');
-  assert.equal(r.status, 1);
-  assert.equal(r.data.clean, false);
-
-  f.commit('approve');
-  r = f.run('preflight-design', 'plans/demo/design.md');
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.data.ok, true);
-});
-
 test('lint-plan and next-slice reject Slice 0', t => {
   const f = fixture(t);
   const plan = 'plans/demo/plan.md';

@@ -69,6 +69,7 @@ Sessions can carry user-assigned tags, set with `/tag cla,controllers`. To answe
 - Load `explain` when a substantial explanation depends on relationships, ordering, state changes, comparisons, or code structure that a reader would otherwise have to reconstruct. Let its assessment decide whether a visual helps; do not force a visual for routine status replies or override the requested output format.
 - Load the `write` skill before drafting, rewriting, or reviewing prose artifacts (`*.md` files, documentation, issue or incident registers, plans, design docs, PR descriptions, and messages drafted for the user to send).
 - When drafting a reply for the user to send, keep labels outside the `md` block and omit quote bars, line prefixes, or extra indentation.
+- When handing off slash commands, put one exact command per standalone `md` fenced block, quote paths with spaces, and keep prose outside.
 - In Markdown, do not insert a blank line after frontmatter or headings; use one blank line between sections.
 - Write comments only for non-obvious behavior, workarounds, or bug-fix context. Do not restate the code.
 

@@ -26,6 +26,7 @@
 | `write` | `skill-loader` | Updated the plan ledger and terminal messages | Kept terminal summaries short and directed operators to the evidence without copying child errors into `state.json`. |
 | `learning-candidates` | `prompt-required` | Managed-child test environment changed test behavior | Recorded the test environment requirement for later review. |
 | `cli-best-practices` | `skill-loader` | Changed the resume command | Kept its flags and output format and checked verifier independence before publication consent. |
+| `diataxis` | `skill-loader` | Changed operator documentation | Kept the resume procedure separate from the evidence and module reference. |
 
 ## Implementation Contract
 ### Components Affected
@@ -207,11 +208,13 @@ The system SHALL support resuming a stopped run from `state.json` (cross-checked
 **Traces to:** All acceptance criteria
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md`
 
-- [ ] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` (`Resume an interrupted execute run`, updating step 1 and replacing the outdated `"If a later phase started…"` sentence, `Investigate a retained lock`, and adding `_state.ts` to `Module reference`) and `dot_pi/agent/AGENTS.md` (`Lifecycle`) to document `state.json`, `verdict-<head>`, and resuming at `execute`, `simplify`, or `verify`. A failing unit test is not practical for prose documentation; validation uses `lifecycle-prompts.test.mjs` and explicit `chezmoi diff`.
-- [ ] Run `cd dot_pi/agent && npm run test:all`; expect all unit, integration, typecheck, and smoke checks to pass.
-- [ ] Run `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/_state.ts ~/.pi/agent/extensions/stage-runner/_state.test.ts ~/.pi/agent/extensions/stage-runner/_lock.ts ~/.pi/agent/extensions/stage-runner/_runner.ts ~/.pi/agent/extensions/stage-runner/index.ts ~/.pi/agent/extensions/stage-runner/_index.test.ts ~/.pi/agent/extensions/stage-runner/_integration.test.ts ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md` and verify every changed target matches the source edits.
-- [ ] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
-- [ ] Commit docs/verification ledger updates with `docs(stage-runner): document state.json and multi-phase resume`.
+- [x] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` (`Resume an interrupted execute run`, updating step 1 and replacing the outdated `"If a later phase started…"` sentence, `Investigate a retained lock`, and adding `_state.ts` to `Module reference`) and `dot_pi/agent/AGENTS.md` (`Lifecycle`) to document `state.json`, `verdict-<head>`, and resuming at `execute`, `simplify`, or `verify`. A failing unit test is not practical for prose documentation; validation uses `lifecycle-prompts.test.mjs` and explicit `chezmoi diff`.
+- [x] Run `cd dot_pi/agent && npm run test:all`; expect all unit, integration, typecheck, and smoke checks to pass.
+- [x] Run `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/_state.ts ~/.pi/agent/extensions/stage-runner/_state.test.ts ~/.pi/agent/extensions/stage-runner/_lock.ts ~/.pi/agent/extensions/stage-runner/_runner.ts ~/.pi/agent/extensions/stage-runner/index.ts ~/.pi/agent/extensions/stage-runner/_index.test.ts ~/.pi/agent/extensions/stage-runner/_integration.test.ts ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md` and verify every changed target matches the source edits.
+- [x] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
+- [x] Commit docs/verification ledger updates with `docs(stage-runner): document state.json and multi-phase resume`.
+
+**Task 4 evidence:** `npm run test:all` passed with `PI_STAGE_RUNNER_CHILD` unset only for the test subprocess (466 unit tests passed, 4 skipped; 158 integration tests passed; typecheck and smoke passed). The focused `lifecycle-prompts.test.mjs` run passed all 8 tests. The explicit `chezmoi diff` preview included the nine listed targets and `_fixtures/pi.mjs`; all ten target renders matched their sources. `git diff --check` passed. No files were applied, and live operational sign-off remains pending.
 
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
 

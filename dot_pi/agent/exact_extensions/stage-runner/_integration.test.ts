@@ -8,6 +8,21 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { phaseDisplay } from "./index.ts";
 import { inspectResume, run, runResume } from "./_runner.ts";
+import { readRunState, type RecoveryState, type RunEventRecord } from "./_state.ts";
+
+function readRunEvents(dir: string): RunEventRecord[] {
+  const file = path.join(dir, "events.jsonl");
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const lines = fs.readFileSync(file, "utf8").split("\n");
+  assert.equal(lines.pop(), "");
+  return lines.map(line => {
+    const record = JSON.parse(line) as RunEventRecord;
+    assert.equal(record.schemaVersion, 1);
+    assert.equal(record.runId, path.basename(dir));
+    assert.equal(new Date(record.ts).toISOString(), record.ts);
+    return record;
+  });
+}
 for (const [scenario, error] of Object.entries({
   clean: undefined,
   findings: /head 1 of 1.*head limit.*42, 43/i,
@@ -521,6 +536,7 @@ for (const failure of [
   "recover-dirty",
   "recover-cancel",
   "recover-cancel-identity",
+  "events-unwritable",
   "recover-definite",
   "recover-uncertain",
   "recover-dependent",
@@ -559,7 +575,9 @@ for (const failure of [
     const legacy = failure === "resume-legacy-repeat";
     const checkpointRefusal = failure === "checkpoint-refusal";
     const lateResume = failure === "late-resume" || failure.startsWith("verdict-");
-    const titled = !failure || resumeCase || checkpointRefusal || lateResume;
+    const titled = !failure || resumeCase || checkpointRefusal || lateResume || failure === "events-unwritable";
+    let liveRecovery: RecoveryState | undefined;
+    let activeRunDir: string | undefined;
     const checkpointWarnings: string[] = [];
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "stage-test-"));
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -777,6 +795,10 @@ for (const failure of [
       now: () => (clock += 1000),
       onEvent: (event: import("./_runner.ts").RunnerEvent) => {
         display.onEvent(event);
+        if (event.type === "run-start") {
+          activeRunDir = path.join(options.root, event.runId);
+          if (failure === "events-unwritable") fs.mkdirSync(path.join(activeRunDir, "events.jsonl"));
+        }
         if (lateResume && event.type === "phase" && event.phase === "simplify") controller.abort();
         if (checkpointRefusal) {
           if (event.type === "message") checkpointWarnings.push(event.message);
@@ -1232,6 +1254,13 @@ for (const failure of [
       const ready = () => fs.existsSync(log + ".ready") && fs.existsSync(log + ".pid.waiting");
       for (let i = 0; i < 300 && !ready(); i++) await delay(10);
       assert.ok(ready());
+      if (failure === "recover-cancel") {
+        for (let i = 0; i < 300; i++) {
+          liveRecovery = readRunState(activeRunDir!)?.recovery;
+          if (liveRecovery?.working === true) break;
+          await delay(10);
+        }
+      }
       controller.abort();
       if (failure === "recover-cancel-identity") {
         const pid = Number(fs.readFileSync(log + ".ready", "utf8"));
@@ -1383,7 +1412,7 @@ for (const failure of [
       !["recover-verify", "recover-writer", "recover-progress", "recover-blocked", "recover-simplify"].includes(
         failure,
       );
-    const published = ["", "reuse", "uncertain-create", "work-personal-repo", "non-branch-rules"].includes(failure);
+    const published = ["", "reuse", "uncertain-create", "work-personal-repo", "non-branch-rules", "events-unwritable"].includes(failure);
     if (failure === "recover-progress-unfixed") await assert.rejects(result, /No committed task progress/);
     else if (stopped) await assert.rejects(result);
     else if (failure.startsWith("verify-")) await assert.rejects(result, /Verifier Git snapshot changed/);
@@ -1463,11 +1492,27 @@ for (const failure of [
       );
       assert.equal(fs.existsSync(path.join(bundle, "completed")), !retained);
       if (retained) {
-        const state = JSON.parse(fs.readFileSync(path.join(bundle, "state.json"), "utf8"));
+        const state = readRunState(bundle)!;
         assert.equal(state.status, "uncertain");
         assert.equal(state.nextStage, null);
+        const blockId = failure === "recover-cancel-identity" ? "block:fixture-recovery" : undefined;
+        assert.equal(state.recovery?.failureFile, fs.realpathSync(path.join(bundle, "execute-1", "failure.txt")));
+        assert.equal(state.recovery?.blockId, blockId);
+        const events = readRunEvents(bundle);
+        assert.deepEqual(events.filter(event => event.type === "recovery-opened").map(event => event.blockId), blockId ? [blockId] : []);
+        const end = events.at(-1);
+        assert.equal(end?.type === "run-end" && end.status, "uncertain");
       }
       if (failure === "recover-cancel") {
+        assert.equal(liveRecovery?.working, true);
+        assert.equal(liveRecovery.blockId, "block:fixture-recovery");
+        assert.equal(liveRecovery.failureFile, fs.realpathSync(path.join(bundle, "execute-1", "failure.txt")));
+        assert.equal(readRunState(bundle)?.recovery, undefined);
+        const events = readRunEvents(bundle);
+        assert.equal(events.filter(event => event.type === "recovery-opened").length, 1);
+        assert.ok(events.some(event => event.type === "recovery-status" && event.working));
+        const end = events.at(-1);
+        assert.equal(end?.type === "run-end" && end.status, "stopped");
         assert.equal(fs.readFileSync(log + ".term", "utf8"), fs.readFileSync(log + ".ready", "utf8"));
         assert.deepEqual(JSON.parse(fs.readFileSync(log + ".pid.exit", "utf8")), { exit_code: -1 });
         assert.ok(fs.existsSync(log + ".pid.closed"));
@@ -1485,6 +1530,7 @@ for (const failure of [
         assert.equal(calls.filter((a) => a.includes("--mode")).length, failure === "recover-limit" ? 6 : 1);
         return;
       }
+      assert.equal(readRunState(bundle)?.recovery, undefined);
       assert.equal(interactive.length, failure === "recover-verify" ? 2 : 1);
       const splits = fs.readFileSync(log + ".splits", "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
       const stageName = failure === "recover-simplify" ? "Simplify" : ["recover-verify", "recover-blocked"].includes(failure) ? "Verify" : "Execute";
@@ -1523,7 +1569,20 @@ for (const failure of [
     if (failure === "work-personal-repo") {
       assert.equal(fs.readFileSync(path.join(options.root, bundle, "completed"), "utf8"), "VERIFIED");
     }
+    if (failure === "events-unwritable") {
+      const dir = await result;
+      assert.ok(fs.statSync(path.join(dir, "events.jsonl")).isDirectory());
+      assert.equal(readRunState(dir)?.status, "completed");
+    }
     if (!failure) {
+      const events = readRunEvents(path.join(options.root, bundle));
+      assert.equal(events[0]?.type, "run-start");
+      for (const type of ["phase", "stage-accepted", "resume-checkpoint", "published"])
+        assert.ok(events.some(event => event.type === type), `missing ${type}`);
+      const end = events.at(-1);
+      assert.equal(end?.type, "run-end");
+      assert.equal(end.status, "completed");
+      assert.equal(end.resume, null);
       assert.equal(summaries.filter(entry => entry.startsWith("To resume: ")).length, 3);
       assert.ok(!summaries.some(entry => entry.startsWith("Cannot resume: ")));
       assert.match(stages.at(-1)!.at(-1)!, /Set "findings" to a flat JSON array of finding objects \(use \[\] when there are none\)/);

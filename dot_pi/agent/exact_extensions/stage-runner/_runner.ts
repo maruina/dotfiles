@@ -15,7 +15,8 @@ import { designStages, type DesignOptions } from "./_design.ts";
 import { DraftError, prepareDraft } from "./_draft.ts";
 import { assertCleanBranch, createGitRunner, isDefaultBranch, resolveOriginDefaultBranch } from "./_git.ts";
 import { runStartupRebase } from "./_startup.ts";
-import { hasVerdictMarker, readRunState, writeRunState, writeVerdictMarker, type ResumableStage, type RunState } from "./_state.ts";
+import { appendRunEvent, hasVerdictMarker, readRunState, writeRunState, writeVerdictMarker,
+  type ResumableStage, type RunEvent, type RunState } from "./_state.ts";
 
 export { prepareDraft };
 export type { DesignOptions };
@@ -232,6 +233,10 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
   );
   const { dir, signal, owner, ownsLock, complete, failure, release, lock, markUncertain, isUncertain } = acquireRun(o, resume?.input.runId);
   const runId = path.basename(dir);
+  const emitEvent = (event: RunEvent) => {
+    try { appendRunEvent(dir, { ...event, schemaVersion: 1, ts: new Date().toISOString(), runId }); }
+    catch { /* The event log must not affect the run outcome. */ }
+  };
   let state: RunState | undefined;
   const persistState = (next: RunState) => {
     writeRunState(dir, next);
@@ -261,9 +266,17 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     return !invalidationFailure;
   };
   let primary: Error | undefined;
+  let endStatus: Exclude<RunState["status"], "running"> = "stopped";
+  let endOutcome = "Run stopped; inspect the run evidence";
+  let resumeRunId: string | null = null;
   let pending: { head: string; fixes: FindingFix[]; evidence: string } | undefined;
+  const reportCheckpoint = (checkpointId: string) => {
+    emitEvent({ type: "resume-checkpoint", resumeRunId: checkpointId });
+    o.onEvent({ type: "resume-checkpoint", runId: checkpointId });
+  };
   try {
-    o.onEvent({ type: "run-start", runId });
+    try { o.onEvent({ type: "run-start", runId }); }
+    finally { emitEvent({ type: "run-start", plan, branch, ...(resume && { resumedFrom: resume.input.runId }) }); }
     clean();
     if (git("rev-parse", "HEAD") !== base) throw Error("HEAD changed during preflight");
     const checkResume = () => {
@@ -283,11 +296,15 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
       throw Error("Choose an independent verifier who did not write this feature");
     let verifies = 0, slices = 0;
     const now = o.now ?? (() => performance.now());
-    const phase = (
-      event: { phase: Exclude<Phase, "recovery">; launch?: number; slice?: PlanSlice } | { phase: "recovery"; message: string },
-    ) => {
-      updateState({ phase: event.phase, verifies });
+    const reportPhase = (event: Omit<Extract<RunnerEvent, { type: "phase"; phase: "recovery" }>, "type" | "at"> |
+      { phase: Exclude<Phase, "recovery">; launch?: number; slice?: PlanSlice }) => {
+      if (event.phase === "recovery") emitEvent({ type: "phase", phase: "recovery" });
+      else emitEvent({ type: "phase", ...event });
       o.onEvent({ type: "phase", at: now(), ...event });
+    };
+    const phase = (event: { phase: Exclude<Phase, "recovery">; launch?: number; slice?: PlanSlice }) => {
+      updateState({ phase: event.phase, verifies });
+      reportPhase(event);
     };
     const message = (message: string) => o.onEvent({ type: "message", message });
     const publication = publisher(cwd, o.profilePath, env, signal);
@@ -575,21 +592,51 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
             " Continue in the Recovery pane, then exit Pi."
           : `Fix the ${stageName} failure in the Recovery pane, then exit Pi to continue.`;
         if (executeTimeout) message(recoveryMessage);
-        phase({ phase: "recovery", message: recoveryMessage });
-        await recovery({
-          cwd,
-          label: executeTimeout ? `Recovery: Execute slice ${executeSliceNumber} (wall-clock timeout)` : `Recovery: ${stageName}`,
-          env: o.env ?? process.env,
-          rex: o.rexCommand,
-          argv,
-          signal,
-          manual: (command, display) => {
-            if (display) o.notify?.(command.replace(/[^\x20-\x7e\n]/g, "?"));
-            else privateFile(path.join(folder, "manual-command"), command);
-          },
-          owner,
-          onStatus: (working) => o.onEvent({ type: "recovery-status", working, message: recoveryMessage }),
-        });
+        let opened = false;
+        let resolved = false;
+        updateState({ phase: "recovery", verifies, recovery: { stage, failureFile, attemptDir: folder } });
+        try {
+          reportPhase({ phase: "recovery", message: recoveryMessage });
+          await recovery({
+            cwd,
+            label: executeTimeout ? `Recovery: Execute slice ${executeSliceNumber} (wall-clock timeout)` : `Recovery: ${stageName}`,
+            env: o.env ?? process.env,
+            rex: o.rexCommand,
+            argv,
+            signal,
+            manual: (command, display) => {
+              if (display) o.notify?.(command.replace(/[^\x20-\x7e\n]/g, "?"));
+              else privateFile(path.join(folder, "manual-command"), command);
+            },
+            owner: ownership => {
+              owner(ownership);
+              const blockId = ownership?.block;
+              if (!blockId) return;
+              mirrorRecovery({ blockId });
+              if (!opened) {
+                opened = true;
+                emitEvent({ type: "recovery-opened", stage, blockId, failureFile, attemptDir: folder });
+              }
+            },
+            onStatus: working => {
+              o.onEvent({ type: "recovery-status", working, message: recoveryMessage });
+              mirrorRecovery({ working });
+              emitEvent({ type: "recovery-status", stage, working });
+            },
+          });
+          resolved = true;
+        } finally {
+          if (!isUncertain()) {
+            try { updateState({ recovery: undefined }); }
+            catch (error) { if (resolved) throw error; }
+          }
+        }
+
+        function mirrorRecovery(changes: { blockId?: string; working?: boolean }) {
+          if (!state?.recovery) return;
+          try { updateState({ recovery: { ...state.recovery, ...changes } }); }
+          catch { /* The lock remains the source of recovery ownership. */ }
+        }
         clean();
         privatizeSessions(sessions);
         for (const writer of sessionInfo(sessions, cwd, expected).models) {
@@ -649,6 +696,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
               : "validated handoff",
         }),
       );
+      emitEvent({ type: "stage-accepted", stage, attempt: n, head, recovered });
       acceptedStage = true;
       if (stage === "verify") return publishAndReview();
       const nextStage = stage === "execute" ? (remaining.length ? "execute" : "simplify") : "verify";
@@ -661,7 +709,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           return false;
         }
       })();
-      if (eligible) o.onEvent({ type: "resume-checkpoint", runId });
+      if (eligible) reportCheckpoint(runId);
       return nextStage;
 
       async function publishAndReview(): Promise<"verify" | undefined> {
@@ -690,7 +738,9 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         if (headDir !== dir) fs.mkdirSync(headDir, { mode: 0o700 });
         privateFile(path.join(headDir, "published"), publishedHead);
         if (target.review) reviewedHeads++;
-        updateState({ published: { url: published.url, number: published.number, head: prev }, reviewedHeads });
+        const publicationRecord = { url: published.url, number: published.number, head: prev };
+        emitEvent({ type: "published", ...publicationRecord });
+        updateState({ published: publicationRecord, reviewedHeads });
         message("Published " + publishedHead);
         if (!target.review) return;
         approved = { ...approved, pr: published.url };
@@ -746,26 +796,38 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     const outcome = target.review ? "VERIFIED; ARP complete" : "VERIFIED";
     complete(outcome);
     updateState({ status: "completed", nextStage: null, outcome });
+    endStatus = "completed";
+    endOutcome = outcome;
     return dir;
   } catch (error) {
+    const uncertain = isUncertain();
+    if (uncertain) {
+      endStatus = "uncertain";
+      endOutcome = "Run stopped; inspect the retained lock";
+    }
     const operatorDetail = error instanceof ArpOperatorError ? error.detail : "";
     const pendingDetail = pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "";
     primary = failure(error, operatorDetail + pendingDetail);
     if (error instanceof ArpOperatorError) primary = new ArpOperatorError(error.detail, primary.message);
     if (invalidationFailure) primary.message += "; " + invalidationFailure;
     if (state) {
-      const uncertain = isUncertain();
       try {
-        updateState({ status: uncertain ? "uncertain" : "stopped", nextStage: uncertain ? null : state.nextStage,
-          outcome: uncertain ? "Run stopped; inspect the retained lock" : "Run stopped; inspect the run evidence" });
+        updateState({ status: endStatus, nextStage: uncertain ? null : state.nextStage, outcome: endOutcome });
       } catch (writeError) {
         primary.message += "; failed to write state.json: " + safe(String(writeError));
       }
     }
     throw primary;
   } finally {
-    try { finalizeRun(release, lock, primary); }
-    finally {
+    try {
+      try { finalizeRun(release, lock, primary); }
+      catch (error) {
+        if (endStatus === "completed") {
+          endStatus = "stopped";
+          endOutcome = "Run stopped; failed to release the lock";
+        }
+        throw error;
+      }
       if (primary) {
         const source = !acceptedStage && resume ? resume.input : { ...o, runId };
         let event: RunnerEvent;
@@ -777,8 +839,13 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         } catch (error) {
           event = { type: "resume-unavailable", reason: safe(error instanceof Error ? error.message : String(error)) };
         }
-        o.onEvent(event);
+        if (event.type === "resume-checkpoint") {
+          resumeRunId = event.runId;
+          reportCheckpoint(event.runId);
+        } else o.onEvent(event);
       }
+    } finally {
+      emitEvent({ type: "run-end", status: endStatus, outcome: safe(endOutcome), resume: resumeRunId });
     }
   }
 }

@@ -138,24 +138,6 @@ function lintPlan(file) {
   }
   return { schemaVersion: 1, ok: errors.length === 0, errors, tasks, slices };
 }
-function preflightDesign(root, file) {
-  const full = realpathSync(path.resolve(file));
-  const rel = path.relative(root, full);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) throw new CliError('outside_worktree', `Design is outside worktree: ${file}`);
-  const status = git(root, 'status', '--porcelain=v1', '--untracked-files=all', '--', rel).trim();
-  const clean = status === '';
-  let statusLine = null;
-  let head = null;
-  try {
-    head = git(root, 'rev-parse', '--verify', 'HEAD^{commit}').trim();
-    const committed = git(root, 'show', `HEAD:${rel}`);
-    statusLine = committed.split(/\r?\n/)[1] ?? null;
-  } catch {
-    statusLine = null;
-  }
-  const approved = statusLine === 'Status: Approved';
-  return { schemaVersion: 1, ok: clean && approved, clean, approved, statusLine, head, path: full };
-}
 function nextSlice(root, file) {
   const full = realpathSync(path.resolve(file));
   const rel = path.relative(root, full);
@@ -205,7 +187,7 @@ function resolveBase(root) {
   return { schemaVersion: 1, base: 'main', source: 'fallback' };
 }
 function main(args) {
-  if (args.length === 1 && args[0] === '--help') { console.log('Usage: lifecycle-git.mjs resolve --path PATH | resolve --glob GLOB | discover-plan [--branch BRANCH] | snapshot [--base REF] | compare-snapshots FILE FILE | lint-plan PATH | preflight-design PATH | next-slice PATH | resolve-base'); return; }
+  if (args.length === 1 && args[0] === '--help') { console.log('Usage: lifecycle-git.mjs resolve --path PATH | resolve --glob GLOB | discover-plan [--branch BRANCH] | snapshot [--base REF] | compare-snapshots FILE FILE | lint-plan PATH | next-slice PATH | resolve-base'); return; }
   const [op, ...rest] = args;
   let output;
   if (op === 'compare-snapshots' && rest.length === 2) output = compare(JSON.parse(readFileSync(rest[0], 'utf8')), JSON.parse(readFileSync(rest[1], 'utf8')));
@@ -223,7 +205,6 @@ function main(args) {
       const candidates = matching.length ? matching : plans.length ? plans : designs;
       output = { schemaVersion: 1, status: candidates.length === 0 ? 'none' : candidates.length === 1 ? 'unique' : 'ambiguous', branch, slug, matching, plans, designs, candidates };
     } else if (op === 'snapshot' && (rest.length === 0 || (rest.length === 2 && rest[0] === '--base'))) output = snapshot(root, rest[1]);
-    else if (op === 'preflight-design' && rest.length === 1) output = preflightDesign(root, rest[0]);
     else if (op === 'next-slice' && rest.length === 1) output = nextSlice(root, rest[0]);
     else if (op === 'resolve-base' && rest.length === 0) output = resolveBase(root);
     else throw new CliError('invalid_arguments', 'Invalid command or arguments; use --help', 2);

@@ -94,7 +94,6 @@ test("read-only and safety-critical prompts declare <HARD-GATE> and required too
 });
 
 test("prompts wire deterministic helper scripts for each automated operation", () => {
-  assert.match(prompt("plan.md"), /lifecycle-git\.mjs["']?\s+preflight-design/);
   assert.match(prompt("execute.md"), /lifecycle-git\.mjs["']?\s+next-slice/);
   assert.match(prompt("pr-create.md"), /lifecycle-git\.mjs["']?\s+resolve-base/);
   assert.match(prompt("pr-validate.md"), /pr-validate-report\/workspace\.mjs/);

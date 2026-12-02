@@ -126,9 +126,11 @@ Execution notes:
 **Traces to:** All acceptance criteria
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_index.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md`
 
-- [ ] Run `cd dot_pi/agent && npm run test:all`; expect unit, integration, typecheck, and smoke suites to pass with 0 failures.
-- [ ] Run `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/index.ts ~/.pi/agent/extensions/stage-runner/_index.test.ts ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md` and verify every changed target matches the source edits.
-- [ ] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
+- [x] Run `cd dot_pi/agent && npm run test:all`; expect unit, integration, typecheck, and smoke suites to pass with 0 failures.
+- [x] Run `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/index.ts ~/.pi/agent/extensions/stage-runner/_index.test.ts ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md` and verify every changed target matches the source edits.
+- [x] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
+
+Execution evidence: `env -u PI_STAGE_RUNNER_CHILD npm run test:all` passed with 462 fast tests, 4 skips, and 153 integration tests. Typecheck and the offline Pi smoke check passed. The smoke check used the installed targets; the unit and integration suites used the worktree. The `chezmoi diff` preview reported exactly four changed targets, and each rendered blob matched its source file. Independent `/verify` and live Rex validation remain pending. No targets were applied.
 
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
 

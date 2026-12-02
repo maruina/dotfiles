@@ -1,5 +1,5 @@
 import path from "node:path";
-import { evidence, objectId, runIdPattern } from "./_lock.ts";
+import { evidence, evidenceStat, objectId, runIdPattern } from "./_lock.ts";
 import { writeAtomicJson } from "../_shared/fs.ts";
 
 const stages = ["execute", "simplify", "verify"] as const;
@@ -40,6 +40,20 @@ const modelId = (value: unknown) => matches(value, /^[^/\s\x00-\x1f]+\/[^\s\x00-
 
 export function writeRunState(dir: string, state: RunState): void {
   writeAtomicJson(path.join(dir, "state.json"), state, { mode: 0o600, trailingNewline: true });
+}
+
+function verdictPath(root: string, head: string): string {
+  if (!objectId(head)) throw Error("Invalid verify verdict head");
+  return path.join(root, "verdict-" + head);
+}
+
+export function writeVerdictMarker(root: string, head: string): void {
+  // deliberate: prune() retains these small files. If their count matters, prune markers with no retained run.
+  writeAtomicJson(verdictPath(root, head), { head }, { mode: 0o600, trailingNewline: true });
+}
+
+export function hasVerdictMarker(root: string, head: string): boolean {
+  return evidenceStat(verdictPath(root, head)) !== undefined;
 }
 
 export function readRunState(dir: string): RunState | undefined {

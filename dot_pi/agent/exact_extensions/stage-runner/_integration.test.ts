@@ -549,12 +549,16 @@ for (const failure of [
   "resume-checkpoint",
   "resume-legacy-repeat",
   "late-resume",
+  "verdict-dirty-handoff",
+  "verdict-recovery-sibling",
+  "verdict-publish-start",
+  "verdict-write-failure",
 ])
   test("real Git with fixture Pi: " + (failure || "complete"), async (t) => {
     const resumeCase = failure.startsWith("resume-");
     const legacy = failure === "resume-legacy-repeat";
     const checkpointRefusal = failure === "checkpoint-refusal";
-    const lateResume = failure === "late-resume";
+    const lateResume = failure === "late-resume" || failure.startsWith("verdict-");
     const titled = !failure || resumeCase || checkpointRefusal || lateResume;
     const checkpointWarnings: string[] = [];
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "stage-test-"));
@@ -671,7 +675,7 @@ for (const failure of [
     );
     const log = path.join(temp, "argv"),
       controller = new AbortController();
-    fs.writeFileSync(path.join(temp, "draft-fixture.json"), JSON.stringify({ ARGV_LOG: log, FAIL: failure, BARE: bare }));
+    fs.writeFileSync(path.join(temp, "draft-fixture.json"), JSON.stringify({ ARGV_LOG: log, FAIL: failure === "verdict-publish-start" ? "draft-blocked" : failure, BARE: bare }));
     const model = { provider: "p", id: failure ? "a" : "p/a", thinking: "off" };
     const progress: string[] = [];
     const phases: string[] = [];
@@ -823,7 +827,7 @@ for (const failure of [
     };
     const recovering = failure.startsWith("recover-") || ["wall-twice", "wall-unsafe", "wall-handoff"].includes(failure);
     const socket = path.join(temp, "rex.sock");
-    if (recovering) {
+    if (recovering || failure === "verdict-recovery-sibling") {
       const server = net.createServer();
       await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
       t.after(() => server.close());
@@ -928,6 +932,50 @@ for (const failure of [
       assert.equal(verify.head, checkpoint.head);
       assert.equal(verify.simplifiedBy, "p/simplifier");
       assert.deepEqual(verify.writers, ["p/a"]);
+      if (failure !== "late-resume") {
+        const marker = path.join(options.root, "verdict-" + verify.head);
+        const sibling = failure === "verdict-recovery-sibling";
+        const writeFailure = failure === "verdict-write-failure";
+        const abortRecovery = new AbortController();
+        const terminalEntries: string[] = [];
+        const terminalDisplay = phaseDisplay(() => {}, entry => terminalEntries.push(entry), () => {});
+        t.after(() => terminalDisplay.finish("stopped"));
+        const launched: string[] = [];
+        let dir = "";
+        const env = { ...options.env, FAIL: sibling || writeFailure ? "recover-blocked" :
+          failure === "verdict-dirty-handoff" ? "dirty-verdict" : failure,
+          REX_SERVER: "unix://" + socket, REX_SESSION: "session:fixture", REX_BLOCK: "block:anchor",
+        };
+        const reason = sibling ? /abort/i : writeFailure ? /BLOCKED.*failed to write verdict marker/i :
+          failure === "verdict-dirty-handoff" ? /Verifier Git snapshot changed/ : /Drafting stopped: drafting blocked/;
+        await assert.rejects(runResume({ ...(sibling ? { ...saved, models } : verifyOptions), env,
+          rexCommand: [process.execPath, path.join(import.meta.dirname, "_fixtures/rex.mjs")], signal: abortRecovery.signal, onEvent: event => {
+            terminalDisplay.onEvent(event);
+            if (event.type === "run-start") dir = path.join(options.root, event.runId);
+            if (event.type !== "phase") return;
+            launched.push(event.phase);
+            if (writeFailure && event.phase === "verify") fs.mkdirSync(marker, { mode: 0o700 });
+            if (sibling && event.phase === "recovery") abortRecovery.abort();
+            if (event.phase === "publish") {
+              assert.ok(fs.existsSync(marker));
+              assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8")).nextStage, null);
+            }
+          },
+        }), reason);
+        const verifyDir = path.join(dir, sibling ? "verify-2" : "verify-1");
+        assert.ok(fs.existsSync(path.join(verifyDir, "handoff.json")));
+        if (failure === "verdict-dirty-handoff") fs.unlinkSync(path.join(cwd, "verifier-edit"));
+        assert.equal(fs.statSync(marker).isDirectory(), writeFailure);
+        assert.deepEqual(launched, sibling ? ["simplify", "verify", "recovery"] :
+          failure === "verdict-publish-start" ? ["verify", "publish"] : ["verify"]);
+        assert.throws(() => inspectResume(saved), /verdict marker/i);
+        assert.throws(() => inspectResume(verifyOptions), /verdict marker/i);
+        assert.match(terminalEntries.at(-1) ?? "", /^Cannot resume:/);
+        if (!sibling) assert.ok(terminalEntries.every(entry => !entry.startsWith("To resume:")));
+        assert.equal(fs.existsSync(bare + ".pushes"), false);
+        assert.ok(fs.readdirSync(options.root).every(name => !name.startsWith("lock-")));
+        return;
+      }
       const acceptFile = path.join(options.root, resumedId, "simplify-1", "accepted.json");
       const acceptBytes = fs.readFileSync(acceptFile);
       fs.writeFileSync(acceptFile, JSON.stringify({ ...JSON.parse(acceptBytes.toString()), simplifiedBy: "p/other" }));
@@ -1279,8 +1327,10 @@ for (const failure of [
       if (!["arp-stale", "arp-cancel"].includes(failure)) assert.equal(names.at(-1), "get_findings");
       for (const call of calls) assert.equal(call.published, head);
       const entries = fs.readdirSync(options.root);
-      assert.equal(entries.length, 1);
-      const dir = path.join(options.root, entries[0]!);
+      const [bundle] = entries.filter(name => name.startsWith("run-"));
+      assert.ok(bundle);
+      assert.deepEqual(entries.sort(), [bundle, "verdict-" + head]);
+      const dir = path.join(options.root, bundle);
       const ledger = path.join(dir, "arp-request.json");
       assert.equal(fs.existsSync(ledger), Boolean(expected));
       if (expected) assert.equal(fs.statSync(ledger).mode & 0o777, 0o600);
@@ -1424,6 +1474,10 @@ for (const failure of [
       }
       if (failure.startsWith("recover-progress")) assert.equal(approvals, failure === "recover-progress" ? 1 : 0);
       if (stopped) {
+        if (failure === "recover-limit") {
+          const candidate = JSON.parse(fs.readFileSync(path.join(bundle, "simplify-3", "accepted.json"), "utf8")).head;
+          assert.ok(fs.existsSync(path.join(options.root, "verdict-" + candidate)), "Recovery without a handoff invalidates the commit");
+        }
         assert.equal(
           interactive.length,
           failure === "recover-limit" ? 2 : ["recover-definite", "recover-uncertain"].includes(failure) ? 0 : 1,

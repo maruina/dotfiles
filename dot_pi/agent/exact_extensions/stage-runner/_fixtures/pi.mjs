@@ -176,6 +176,7 @@ if (stage === "execute" && process.env.FAIL !== "progress" && !noProgress) {
   console.log(JSON.stringify({ type: "turn_end" }));
 }
 if (process.env.FAIL === "dirty") fs.writeFileSync("untracked", "dirty");
+if (stage === "verify" && fail === "dirty-verdict") fs.writeFileSync("verifier-edit", "preserve me");
 if (
   (failedWriter && !fs.existsSync(process.env.ARGV_LOG + ".once")) ||
   (process.env.FAIL === "recover-verify" &&

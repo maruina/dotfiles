@@ -15,7 +15,7 @@ import { designStages, type DesignOptions } from "./_design.ts";
 import { DraftError, prepareDraft } from "./_draft.ts";
 import { assertCleanBranch, createGitRunner, isDefaultBranch, resolveOriginDefaultBranch } from "./_git.ts";
 import { runStartupRebase } from "./_startup.ts";
-import { readRunState, writeRunState, type ResumableStage, type RunState } from "./_state.ts";
+import { hasVerdictMarker, readRunState, writeRunState, writeVerdictMarker, type ResumableStage, type RunState } from "./_state.ts";
 
 export { prepareDraft };
 export type { DesignOptions };
@@ -108,6 +108,8 @@ function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: t
       state.originalHead !== originalHead || state.pinnedBase !== pinnedBase || state.resumedFrom !== info.resumedFrom ||
       state.branch !== branch || state.base !== base || state.cwd !== cwd || state.currentHead !== head))
     throw Error("state.json does not match the run metadata or current HEAD");
+  if (nextStage !== "execute" && hasVerdictMarker(root, head))
+    throw Error("Commit has a verify verdict marker; inspect the run evidence before continuing manually");
   const acceptedNumber = acceptedAttempt ? Number(acceptedAttempt.split("-")[1]) : 0;
   const attempts: { number: number; name: string }[] = [];
   const entries = fs.opendirSync(dir);
@@ -239,6 +241,25 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     if (state) persistState({ ...state, ...changes, updatedAt: new Date().toISOString() });
   };
   let acceptedStage = false;
+  let invalidationFailure = "";
+  const invalidateVerify = (head: string, changes?: Partial<RunState>) => {
+    const root = path.dirname(dir);
+    const errors: string[] = [];
+    try { writeVerdictMarker(root, head); }
+    catch (error) {
+      errors.push("failed to write verdict marker: " + safe(String(error)));
+      // Without a marker, releasing the lock could expose a superseded source checkpoint.
+      try { if (!hasVerdictMarker(root, head)) markUncertain(); }
+      catch { markUncertain(); }
+    }
+    try { updateState({ ...changes, nextStage: null }); }
+    catch (error) {
+      errors.push("failed to invalidate state.json: " + safe(String(error)));
+      markUncertain();
+    }
+    invalidationFailure = errors.join("; ");
+    return !invalidationFailure;
+  };
   let primary: Error | undefined;
   let pending: { head: string; fixes: FindingFix[]; evidence: string } | undefined;
   try {
@@ -264,9 +285,8 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     const now = o.now ?? (() => performance.now());
     const phase = (
       event: { phase: Exclude<Phase, "recovery">; launch?: number; slice?: PlanSlice } | { phase: "recovery"; message: string },
-      changes?: Partial<RunState>,
     ) => {
-      updateState({ ...changes, phase: event.phase, verifies });
+      updateState({ phase: event.phase, verifies });
       o.onEvent({ type: "phase", at: now(), ...event });
     };
     const message = (message: string) => o.onEvent({ type: "message", message });
@@ -492,6 +512,12 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           if (stage === "execute") committedProgress(git("rev-parse", "HEAD"));
         } finally {
           if (stage === "verify") {
+            // Keep verdict evidence even if the snapshot check below rejects the attempt.
+            try { if (evidenceStat(out)) invalidateVerify(prev); }
+            catch (error) {
+              invalidateVerify(prev);
+              invalidationFailure = [invalidationFailure, "failed to inspect verify handoff: " + safe(String(error))].filter(Boolean).join("; ");
+            }
             const head = git("rev-parse", "HEAD"),
               status = git("status", "--porcelain=v1", "--untracked-files=all"),
               ref = git("rev-parse", "--abbrev-ref", "HEAD");
@@ -501,14 +527,17 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           }
         }
       } catch (error) {
+        if (invalidationFailure) throw error;
         if (await recoverStage(error)) return "verify";
         recovered = true;
       }
+      if (invalidationFailure) throw Error("Verify checkpoint invalidation failed");
 
       async function recoverStage(error: unknown) {
         signal.throwIfAborted();
         const fresh = stage === "verify";
         if (fresh) {
+          if (!invalidateVerify(prev, { phase: "recovery" })) throw error;
           // ARP-fix verification fails fast without recovery because a new recovery commit would
           // invalidate pending.head and the finding -> fixSha settlement mapping.
           if (pending || !snapshotChecked || verifies === 3) throw error;
@@ -636,7 +665,9 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
       return nextStage;
 
       async function publishAndReview(): Promise<"verify" | undefined> {
-        phase({ phase: "publish" }, { currentHead: prev, nextStage: null });
+        if (!invalidateVerify(prev, { phase: "publish", currentHead: prev }))
+          throw Error("Verify checkpoint invalidation failed");
+        phase({ phase: "publish" });
         await priorPublication?.checkHead(signal);
         const checkCandidate = () => {
           signal.throwIfAborted();
@@ -721,6 +752,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     const pendingDetail = pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "";
     primary = failure(error, operatorDetail + pendingDetail);
     if (error instanceof ArpOperatorError) primary = new ArpOperatorError(error.detail, primary.message);
+    if (invalidationFailure) primary.message += "; " + invalidationFailure;
     if (state) {
       const uncertain = isUncertain();
       try {

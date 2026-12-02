@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { readRunState, writeRunState, type RunState } from "./_state.ts";
+import { hasVerdictMarker, readRunState, writeRunState, writeVerdictMarker, type RunState } from "./_state.ts";
 
 const head = "a".repeat(40);
 const state: RunState = {
@@ -43,6 +43,25 @@ test("run state is absent until written and replaced atomically as private JSON"
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     assert.deepEqual(fs.readdirSync(dir), ["state.json"]);
   } finally { fs.closeSync(previous); }
+});
+
+test("a private verdict marker invalidates only its commit; any path entry counts", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "stage-verdict-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "verdict-" + head);
+  assert.equal(hasVerdictMarker(root, head), false);
+  writeVerdictMarker(root, head);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(hasVerdictMarker(root, head), true);
+  assert.equal(hasVerdictMarker(root, "b".repeat(40)), false);
+  fs.unlinkSync(file);
+  fs.symlinkSync("missing", file);
+  assert.equal(hasVerdictMarker(root, head), true);
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  assert.equal(hasVerdictMarker(root, head), true);
+  assert.throws(() => writeVerdictMarker(root, "../bad"), /invalid.*head/i);
+  assert.throws(() => hasVerdictMarker(root, "../bad"), /invalid.*head/i);
 });
 
 test("run state rejects invalid or non-private evidence", (t) => {

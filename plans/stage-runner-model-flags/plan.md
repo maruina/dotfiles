@@ -116,9 +116,9 @@ Execution notes:
 **Traces to:** Requirement: Explicit model/thinking flags for `/stage-runner` and `/stage-runner-resume`
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md`
 
-- [ ] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` (`Start or cancel a run` and `Resume an interrupted execute run`) to document optional `--execute`, `--simplify`, and `--verify` `<provider/model>:<thinking>` flags (including `:off` for non-reasoning models, quoting paths with spaces, and that publication confirmation still applies), and add one concise clause in `dot_pi/agent/AGENTS.md` (`Lifecycle`). A failing unit test is not practical for prose documentation; validation uses `lifecycle-prompts.test.mjs` and explicit `chezmoi diff`.
-- [ ] Run `cd dot_pi/agent && npm test` and `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md`; expect clean prompt tests and only intended diff lines.
-- [ ] Commit with `docs(stage-runner): document model selection CLI flags`.
+- [x] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` (`Start or cancel a run` and `Resume an interrupted execute run`) to document optional `--execute`, `--simplify`, and `--verify` `<provider/model>:<thinking>` flags (including `:off` for non-reasoning models, quoting paths with spaces, and that publication confirmation still applies), and add one concise clause in `dot_pi/agent/AGENTS.md` (`Lifecycle`). A failing unit test is not practical for prose documentation; validation uses `lifecycle-prompts.test.mjs` and explicit `chezmoi diff`.
+- [x] Run `cd dot_pi/agent && npm test` and `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md`; expect clean prompt tests and only intended diff lines.
+- [x] Commit with `docs(stage-runner): document model selection CLI flags`.
 
 ### Task 3: Final verification
 **Delivers:** Full pre-publication verification evidence across unit, integration, typecheck, smoke, and explicit chezmoi diff checks.

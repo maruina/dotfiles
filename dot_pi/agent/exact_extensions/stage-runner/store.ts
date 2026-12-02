@@ -224,11 +224,15 @@ export class StageStore {
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
     this.db.exec("PRAGMA user_version = 1;");
-    if (dbPath !== ":memory:" && fs.existsSync(dbPath)) {
-      try {
-        fs.chmodSync(dbPath, 0o600);
-      } catch {
-        // Best-effort permission tightening.
+    if (dbPath !== ":memory:") {
+      for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+        if (fs.existsSync(file)) {
+          try {
+            fs.chmodSync(file, 0o600);
+          } catch {
+            // Best-effort permission tightening.
+          }
+        }
       }
     }
   }

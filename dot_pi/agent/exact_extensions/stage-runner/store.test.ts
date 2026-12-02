@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { newRunId, StageStore } from "./store.ts";
 
@@ -93,5 +96,24 @@ test("StageStore persists runs, attempts, verdicts, events, inspection, and casc
     assert.equal(store.listAttempts(runId).length, 0);
   } finally {
     store.close();
+  }
+});
+
+test("StageStore creates database and WAL/SHM files with mode 0600", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-store-mode-"));
+  const dbPath = path.join(dir, "stage-runner.db");
+  const store = new StageStore(dbPath);
+  try {
+    store.acquireLock("/tmp/wt", newRunId(), 123);
+    assert.equal(fs.statSync(dbPath).mode & 0o777, 0o600);
+    for (const suffix of ["-wal", "-shm"]) {
+      const f = `${dbPath}${suffix}`;
+      if (fs.existsSync(f)) {
+        assert.equal(fs.statSync(f).mode & 0o777, 0o600, `${f} must be mode 0600`);
+      }
+    }
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

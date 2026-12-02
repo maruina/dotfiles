@@ -15,6 +15,7 @@ import { designStages, type DesignOptions } from "./_design.ts";
 import { DraftError, prepareDraft } from "./_draft.ts";
 import { assertCleanBranch, createGitRunner, isDefaultBranch, resolveOriginDefaultBranch } from "./_git.ts";
 import { runStartupRebase } from "./_startup.ts";
+import { hasVerdictMarker, readRunState, writeRunState, writeVerdictMarker, type ResumableStage, type RunState } from "./_state.ts";
 
 export { prepareDraft };
 export type { DesignOptions };
@@ -96,20 +97,44 @@ function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: t
     } else if (!ancestor(pinnedBase, base)) throw Error("Missing validated startup rebase baseline");
   }
   if (git("rev-parse", `${base}:${rel}`) !== blob || !ancestor(base, head)) throw Error("Resume baseline does not match the plan or candidate");
+  const state = readRunState(dir);
+  const stages = ["execute", "simplify", "verify"] as const;
+  const nextStage: ResumableStage = state?.nextStage ?? "execute";
+  const acceptedAttempt = state?.acceptedAttempt;
+  if (state && (state.status !== (lock?.active ? "running" : "stopped") || state.published !== undefined ||
+      !state.nextStage || !acceptedAttempt || !acceptedAttempt.startsWith(nextStage === "verify" ? "simplify-" : "execute-")))
+    throw Error("state.json has no eligible accepted checkpoint");
+  if (state && (state.runId !== path.basename(dir) || state.plan !== plan || state.blob !== blob ||
+      state.originalHead !== originalHead || state.pinnedBase !== pinnedBase || state.resumedFrom !== info.resumedFrom ||
+      state.branch !== branch || state.base !== base || state.cwd !== cwd || state.currentHead !== head))
+    throw Error("state.json does not match the run metadata or current HEAD");
+  if (nextStage !== "execute" && hasVerdictMarker(root, head))
+    throw Error("Commit has a verify verdict marker; inspect the run evidence before continuing manually");
+  const acceptedNumber = acceptedAttempt ? Number(acceptedAttempt.split("-")[1]) : 0;
   const attempts: { number: number; name: string }[] = [];
   const entries = fs.opendirSync(dir);
   try {
     for (let count = 0;; count++) {
       const entry = entries.readSync();
       if (!entry) break;
-      // deliberate: Run bundles have few top-level entries. Use a checkpoint manifest if a future runner needs more.
+      // deliberate: Run bundles have few top-level entries. Index later evidence if the runner needs more.
       if (count >= 128) throw Error("Too many run evidence entries");
-      if (/^(?:simplify-|verify-|arp-|design-|published$|draft$)/.test(entry.name)) throw Error("Source run progressed beyond execute");
-      if (/^execute-/.test(entry.name)) {
-        const match = /^execute-([1-9]\d{0,5})$/.exec(entry.name);
-        if (!match || !entry.isDirectory()) throw Error("Invalid execute attempt directory");
-        attempts.push({ number: Number(match[1]), name: entry.name });
-      }
+      const stage = stages.find(stage => entry.name.startsWith(stage + "-"));
+      if (/^(?:arp-|design-|published$|draft$)/.test(entry.name) ||
+          (stage && stages.indexOf(stage) > stages.indexOf(nextStage)))
+        throw Error("Source run progressed beyond " + nextStage);
+      if (!stage) continue;
+      const match = /^(?:execute|simplify|verify)-([1-9]\d{0,5})$/.exec(entry.name);
+      if (!match || !entry.isDirectory()) throw Error("Invalid " + stage + " attempt directory");
+      const number = Number(match[1]);
+      if (!state || entry.name === acceptedAttempt) attempts.push({ number, name: entry.name });
+      if (!state) continue;
+      const attemptDir = path.join(dir, entry.name);
+      privateDirectory(attemptDir);
+      if (number > acceptedNumber && evidenceStat(path.join(attemptDir, "accepted.json")))
+        throw Error("Newer attempt contains accepted.json");
+      if (stage === "verify" && ["handoff.json", "recovered.json", "recovery-sessions"].some(name => evidenceStat(path.join(attemptDir, name))))
+        throw Error("Source run contains verify verdict or recovery evidence");
     }
   } finally { entries.closeSync(); }
   for (const { name } of attempts.sort((a, b) => b.number - a.number)) {
@@ -123,12 +148,17 @@ function readCheckpoint(o: ResumeInput, lock?: { owns: () => boolean; active?: t
         !objectId(checkpoint.head) || !Array.isArray(writers) || !writers.length || writers.length > 128 ||
         !writers.every((writer): writer is string => typeof writer === "string" && /^[^/\s\x00-\x1f]+\/[^\s\x00-\x1f]+$/.test(writer)))
       throw Error("Invalid accepted execute checkpoint");
-    if (checkpoint.head !== head || head === base || (info.resumedFrom !== undefined && (head === originalHead || !ancestor(originalHead, head))))
-      throw Error("HEAD is not the accepted execute checkpoint; inspect the worktree");
+    if (state && (JSON.stringify(writers) !== JSON.stringify(state.writers) || checkpoint.simplifiedBy !== state.simplifiedBy))
+      throw Error("Accepted checkpoint provenance does not match state.json");
+    if (checkpoint.head !== head || (nextStage === "verify" ? !ancestor(originalHead, head) :
+        head === base || (info.resumedFrom !== undefined && (head === originalHead || !ancestor(originalHead, head)))))
+      throw Error("HEAD is not the accepted checkpoint; inspect the worktree");
     const checkpointBlob = git("rev-parse", `${head}:${rel}`);
     const initial = git("show", checkpointBlob);
-    if (!sliceBoundary(initial) || !activeSlice(git("show", blob))) throw Error("Accepted execute checkpoint is not a clean slice boundary with work remaining");
-    return { cwd, plan, head, base, blob, checkpointBlob, writers, branch };
+    if (nextStage === "execute") {
+      if (!sliceBoundary(initial) || !activeSlice(git("show", blob))) throw Error("Accepted execute checkpoint is not a clean slice boundary with work remaining");
+    } else if (unchecked(initial).length) throw Error("Accepted checkpoint has unchecked execution tasks");
+    return { cwd, plan, head, base, blob, checkpointBlob, writers, branch, nextStage, simplifiedBy: state?.simplifiedBy };
   }
   throw Error("No accepted execute checkpoint in source run");
 }
@@ -200,9 +230,36 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     [id(o.models.execute), id(o.models.simplify), id(o.models.verify)],
     (o.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1",
   );
-  const { dir, signal, owner, ownsLock, complete, failure, release, lock, markUncertain } = acquireRun(o, resume?.input.runId);
+  const { dir, signal, owner, ownsLock, complete, failure, release, lock, markUncertain, isUncertain } = acquireRun(o, resume?.input.runId);
   const runId = path.basename(dir);
-  let acceptedExecute = false;
+  let state: RunState | undefined;
+  const persistState = (next: RunState) => {
+    writeRunState(dir, next);
+    state = next;
+  };
+  const updateState = (changes: Partial<RunState>) => {
+    if (state) persistState({ ...state, ...changes, updatedAt: new Date().toISOString() });
+  };
+  let acceptedStage = false;
+  let invalidationFailure = "";
+  const invalidateVerify = (head: string, changes?: Partial<RunState>) => {
+    const root = path.dirname(dir);
+    const errors: string[] = [];
+    try { writeVerdictMarker(root, head); }
+    catch (error) {
+      errors.push("failed to write verdict marker: " + safe(String(error)));
+      // Without a marker, releasing the lock could expose a superseded source checkpoint.
+      try { if (!hasVerdictMarker(root, head)) markUncertain(); }
+      catch { markUncertain(); }
+    }
+    try { updateState({ ...changes, nextStage: null }); }
+    catch (error) {
+      errors.push("failed to invalidate state.json: " + safe(String(error)));
+      markUncertain();
+    }
+    invalidationFailure = errors.join("; ");
+    return !invalidationFailure;
+  };
   let primary: Error | undefined;
   let pending: { head: string; fixes: FindingFix[]; evidence: string } | undefined;
   try {
@@ -216,13 +273,22 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         throw Error("Resume checkpoint changed during preflight");
     };
     checkResume();
-    const writers = new Set([...(resume?.checkpoint.writers ?? []), id(o.models.execute)]);
-    if (resume && (writers.has(id(o.models.verify)) || id(o.models.simplify) === id(o.models.verify)))
+    const resumeStage = resume?.checkpoint.nextStage ?? "execute";
+    let simplifiedBy = resume?.checkpoint.simplifiedBy;
+    const writers = new Set(resume?.checkpoint.writers);
+    if (resumeStage === "execute") writers.add(id(o.models.execute));
+    const verifier = id(o.models.verify);
+    if (resume && (writers.has(verifier) || id(o.models.execute) === verifier ||
+        (resumeStage === "verify" ? simplifiedBy : id(o.models.simplify)) === verifier))
       throw Error("Choose an independent verifier who did not write this feature");
     let verifies = 0, slices = 0;
     const now = o.now ?? (() => performance.now());
-    const phase = (phase: Exclude<Phase, "recovery">, launch?: number, slice?: PlanSlice) =>
-      o.onEvent({ type: "phase", phase, launch, at: now(), ...(slice && { slice }) });
+    const phase = (
+      event: { phase: Exclude<Phase, "recovery">; launch?: number; slice?: PlanSlice } | { phase: "recovery"; message: string },
+    ) => {
+      updateState({ phase: event.phase, verifies });
+      o.onEvent({ type: "phase", at: now(), ...event });
+    };
     const message = (message: string) => o.onEvent({ type: "message", message });
     const publication = publisher(cwd, o.profilePath, env, signal);
     const { target, remoteHead } = await publication.inspect();
@@ -277,6 +343,11 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     privateFile(path.join(dir, "run.json"), JSON.stringify({ base, blob, plan, models: o.models, target, originalHead, pinnedBase, remoteHead,
       ...(resume && { resumedFrom: resume.input.runId }),
     }));
+    persistState({
+      schemaVersion: 1, runId, status: "running", phase: "init", nextStage: resumeStage, acceptedAttempt: null,
+      plan, cwd, branch, base, blob, originalHead, pinnedBase, currentHead: originalHead, writers: [...writers],
+      verifies, reviewedHeads, simplifiedBy, ...(resume && { resumedFrom: resume.input.runId }), updatedAt: new Date().toISOString(),
+    });
     if (needsRebase && pinnedBase) {
       base = await runStartupRebase({
         o,
@@ -295,10 +366,11 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         git,
         clean,
         ancestor,
-        onStartupPhase: () => phase("startup"),
+        onStartupPhase: () => phase({ phase: "startup" }),
         message,
         markUncertain,
       });
+      updateState({ base, currentHead: base });
     }
     let remaining = unchecked(initial), n = 0;
     async function runStageAttempt(stage: Stage): Promise<Stage | undefined> {
@@ -327,7 +399,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         ? buildExecutePrompt(plan, context, slice)
         : "/" + stage + " " + quotePromptArgument(plan) +
           [...writers].map((w) => " --implemented-by " + quotePromptArgument(w)).join("") +
-          (stage === "verify" ? " --simplified-by " + quotePromptArgument(id(o.models.simplify)) : "") +
+          (stage === "verify" ? " --simplified-by " + quotePromptArgument(simplifiedBy ?? id(o.models.simplify)) : "") +
           context +
           (pending ? "\nFinding fixes in scope for independent feature-wide verification: " +
             JSON.stringify(pending.fixes.map(({ id, fixSha }) => ({ id, fixSha }))) +
@@ -341,7 +413,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
       let onTurnEnd: (() => void) | undefined;
       let executeSliceNumber = 0;
       if (stage === "execute") {
-        phase(stage, ++slices, slice);
+        phase({ phase: stage, launch: ++slices, ...(slice && { slice }) });
         executeSliceNumber = slice?.number ?? slices;
         if (slice) {
           const reportTasks = (plan: string) =>
@@ -364,7 +436,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           };
         }
       } else {
-        phase(stage, stage === "verify" && !pending ? verifies : undefined);
+        phase({ phase: stage, launch: stage === "verify" && !pending ? verifies : undefined });
       }
       function committedProgress(head: string) {
         const next = unchecked(git("show", head + ":" + rel));
@@ -440,6 +512,12 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           if (stage === "execute") committedProgress(git("rev-parse", "HEAD"));
         } finally {
           if (stage === "verify") {
+            // Keep verdict evidence even if the snapshot check below rejects the attempt.
+            try { if (evidenceStat(out)) invalidateVerify(prev); }
+            catch (error) {
+              invalidateVerify(prev);
+              invalidationFailure = [invalidationFailure, "failed to inspect verify handoff: " + safe(String(error))].filter(Boolean).join("; ");
+            }
             const head = git("rev-parse", "HEAD"),
               status = git("status", "--porcelain=v1", "--untracked-files=all"),
               ref = git("rev-parse", "--abbrev-ref", "HEAD");
@@ -449,14 +527,17 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           }
         }
       } catch (error) {
+        if (invalidationFailure) throw error;
         if (await recoverStage(error)) return "verify";
         recovered = true;
       }
+      if (invalidationFailure) throw Error("Verify checkpoint invalidation failed");
 
       async function recoverStage(error: unknown) {
         signal.throwIfAborted();
         const fresh = stage === "verify";
         if (fresh) {
+          if (!invalidateVerify(prev, { phase: "recovery" })) throw error;
           // ARP-fix verification fails fast without recovery because a new recovery commit would
           // invalidate pending.head and the finding -> fixSha settlement mapping.
           if (pending || !snapshotChecked || verifies === 3) throw error;
@@ -494,7 +575,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
             " Continue in the Recovery pane, then exit Pi."
           : `Fix the ${stageName} failure in the Recovery pane, then exit Pi to continue.`;
         if (executeTimeout) message(recoveryMessage);
-        o.onEvent({ type: "phase", phase: "recovery", at: now(), message: recoveryMessage });
+        phase({ phase: "recovery", message: recoveryMessage });
         await recovery({
           cwd,
           label: executeTimeout ? `Recovery: Execute slice ${executeSliceNumber} (wall-clock timeout)` : `Recovery: ${stageName}`,
@@ -516,11 +597,13 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           writers.add(writer);
         }
         if (fresh) {
-          git("merge-base", "--is-ancestor", prev, git("rev-parse", "HEAD"));
+          const head = git("rev-parse", "HEAD");
+          git("merge-base", "--is-ancestor", prev, head);
           privateFile(
             path.join(folder, "recovered.json"),
             JSON.stringify({ writers: [...writers], evidence: "fresh writer; verdict required" }),
           );
+          updateState({ currentHead: head, writers: [...writers], nextStage: null });
         }
         return fresh;
       }
@@ -551,11 +634,13 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         clean();
         if (git("rev-parse", "HEAD") !== head) throw Error("Candidate changed during approval");
       }
+      if (stage === "simplify") simplifiedBy = id(o.models.simplify);
       privateFile(
         path.join(folder, "accepted.json"),
         JSON.stringify({
           head,
           writers: [...writers],
+          simplifiedBy,
           status: stage === "verify" ? "VERIFIED" : "success",
           evidence: recovered
             ? "operator acceptance"
@@ -564,24 +649,25 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
               : "validated handoff",
         }),
       );
-      if (stage === "execute") {
-        acceptedExecute = true;
-        if (remaining.length) {
-          const eligible = (() => {
-            try { readCheckpoint({ ...o, runId }, { owns: ownsLock, active: true }); return true; }
-            catch (error) {
-              if (activeSlice(initial)) message("Warning: execute checkpoint unavailable: " + safe(String(error)));
-              return false;
-            }
-          })();
-          if (eligible) o.onEvent({ type: "resume-checkpoint", runId });
-        }
-      }
+      acceptedStage = true;
       if (stage === "verify") return publishAndReview();
-      return stage === "execute" && remaining.length ? "execute" : stage === "execute" ? "simplify" : "verify";
+      const nextStage = stage === "execute" ? (remaining.length ? "execute" : "simplify") : "verify";
+      updateState({ phase: stage, currentHead: head, writers: [...writers], nextStage,
+        acceptedAttempt: path.basename(folder), simplifiedBy });
+      const eligible = (() => {
+        try { readCheckpoint({ ...o, runId }, { owns: ownsLock, active: true }); return true; }
+        catch (error) {
+          message("Warning: checkpoint unavailable: " + safe(String(error)));
+          return false;
+        }
+      })();
+      if (eligible) o.onEvent({ type: "resume-checkpoint", runId });
+      return nextStage;
 
       async function publishAndReview(): Promise<"verify" | undefined> {
-        phase("publish");
+        if (!invalidateVerify(prev, { phase: "publish", currentHead: prev }))
+          throw Error("Verify checkpoint invalidation failed");
+        phase({ phase: "publish" });
         await priorPublication?.checkHead(signal);
         const checkCandidate = () => {
           signal.throwIfAborted();
@@ -603,12 +689,13 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         const headDir = reviewedHeads ? path.join(dir, `arp-head-${reviewedHeads + 1}`) : dir;
         if (headDir !== dir) fs.mkdirSync(headDir, { mode: 0o700 });
         privateFile(path.join(headDir, "published"), publishedHead);
+        if (target.review) reviewedHeads++;
+        updateState({ published: { url: published.url, number: published.number, head: prev }, reviewedHeads });
         message("Published " + publishedHead);
         if (!target.review) return;
         approved = { ...approved, pr: published.url };
         priorPublication = published;
-        reviewedHeads++;
-        phase("review");
+        phase({ phase: "review" });
         message(`Checking ARP for ${publishedHead} (head ${reviewedHeads} of 3; 20-minute deadline)`);
         const findings = await reviewPublished({
           dir: headDir, repo: target.repo, number: published.number, url: published.url, head: prev,
@@ -626,7 +713,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         message(`Open findings for ${publishedHead}: ${open}`);
         if (reviewedHeads >= 3) throw Error(`${publishedHead}; limit of three reviewed heads; open findings: ${open}`);
         try {
-          phase("fix");
+          phase({ phase: "fix" });
           const fixDir = path.join(dir, `arp-fix-${reviewedHeads}`);
           fs.mkdirSync(fixDir, { mode: 0o700 });
           const fixOut = path.join(fixDir, "handoff.json");
@@ -654,25 +741,37 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         }
       }
     }
-    let stage: Stage | undefined = "execute";
+    let stage: Stage | undefined = resumeStage;
     while (stage) stage = await runStageAttempt(stage);
-    complete(target.review ? "VERIFIED; ARP complete" : "VERIFIED");
+    const outcome = target.review ? "VERIFIED; ARP complete" : "VERIFIED";
+    complete(outcome);
+    updateState({ status: "completed", nextStage: null, outcome });
     return dir;
   } catch (error) {
     const operatorDetail = error instanceof ArpOperatorError ? error.detail : "";
     const pendingDetail = pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "";
     primary = failure(error, operatorDetail + pendingDetail);
     if (error instanceof ArpOperatorError) primary = new ArpOperatorError(error.detail, primary.message);
+    if (invalidationFailure) primary.message += "; " + invalidationFailure;
+    if (state) {
+      const uncertain = isUncertain();
+      try {
+        updateState({ status: uncertain ? "uncertain" : "stopped", nextStage: uncertain ? null : state.nextStage,
+          outcome: uncertain ? "Run stopped; inspect the retained lock" : "Run stopped; inspect the run evidence" });
+      } catch (writeError) {
+        primary.message += "; failed to write state.json: " + safe(String(writeError));
+      }
+    }
     throw primary;
   } finally {
     try { finalizeRun(release, lock, primary); }
     finally {
       if (primary) {
-        const source = !acceptedExecute && resume ? resume.input : { ...o, runId };
+        const source = !acceptedStage && resume ? resume.input : { ...o, runId };
         let event: RunnerEvent;
         try {
           const checkpoint = inspectResume(source);
-          if (!acceptedExecute && resume && checkpoint.head !== resume.checkpoint.head)
+          if (!acceptedStage && resume && checkpoint.head !== resume.checkpoint.head)
             throw Error("Source checkpoint changed; inspect its evidence");
           event = { type: "resume-checkpoint", runId: source.runId };
         } catch (error) {

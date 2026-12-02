@@ -13,6 +13,7 @@ import { buildDesignBrief, createDesignWorktree, deriveDesignBranch, inspectDesi
 import { formatDoctorReport, runDoctor } from "./_doctor.ts";
 import { handoff, type Choice, type Phase, type RunnerEvent } from "./_child.ts";
 import { inspectResume, run, runDesign, runResume } from "./_runner.ts";
+import type { ResumableStage } from "./_state.ts";
 
 export function trackPublishedPr(pi: ExtensionAPI, event: RunnerEvent) {
   if (event.type !== "message" || !event.message.startsWith("Published ")) return;
@@ -313,7 +314,7 @@ async function selectModel(ctx: CommandContext, signal: AbortSignal, stage: stri
   if (thinking) return { provider: model.provider, id: model.id, thinking };
 }
 
-export async function chooseStageModels(ctx: CommandContext, signal: AbortSignal, overrides: StageOverrides, writers: string[]) {
+export async function chooseStageModels(ctx: CommandContext, signal: AbortSignal, overrides: StageOverrides, writers: string[], resumeStage?: ResumableStage) {
   signal.throwIfAborted();
   const explicit = (stage: PlanStage, excluded: string[] = []) => {
     const spec = overrides[stage];
@@ -324,15 +325,15 @@ export async function chooseStageModels(ctx: CommandContext, signal: AbortSignal
   // Reject conflicts with known writers before asking for any missing stage choices.
   const excluded = [...writers];
   if (executeOverride) excluded.push(writerId(executeOverride));
-  if (simplifyOverride) excluded.push(writerId(simplifyOverride));
+  if (simplifyOverride && resumeStage !== "verify") excluded.push(writerId(simplifyOverride));
   const verifyOverride = explicit("verify", excluded);
 
   const execute = executeOverride ?? await selectModel(ctx, signal, "execute");
   if (!execute) return;
-  const simplify = simplifyOverride ?? await selectModel(ctx, signal, "simplify");
+  const simplify = simplifyOverride ?? (resumeStage === "verify" ? execute : await selectModel(ctx, signal, "simplify"));
   if (!simplify) return;
   if (!executeOverride) excluded.push(writerId(execute));
-  if (!simplifyOverride) excluded.push(writerId(simplify));
+  if (!simplifyOverride && resumeStage !== "verify") excluded.push(writerId(simplify));
   const verify = verifyOverride ? explicit("verify", excluded) : await selectModel(ctx, signal, "verify", "verify", excluded);
   if (verify) return { execute, simplify, verify };
 }
@@ -525,13 +526,13 @@ export default function stageRunner(pi: ExtensionAPI) {
     });
   };
 
-  function runPlanCommand(ctx: CommandContext, title: string, overrides: StageOverrides, savedWriters: () => string[],
+  function runPlanCommand(ctx: CommandContext, title: string, overrides: StageOverrides, savedContext: () => { writers: string[]; nextStage?: ResumableStage },
     supervisePlan: (options: Omit<Parameters<typeof run>[0], "cwd" | "plan">) => Promise<string>) {
     runExclusive(ctx, true, false, async ({ signal, startDisplay, onEvent, confirm }) => {
-      const writers = savedWriters();
+      const { writers, nextStage } = savedContext();
       await checkRex(pi);
       startDisplay();
-      const models = await chooseStageModels(ctx, signal, overrides, writers);
+      const models = await chooseStageModels(ctx, signal, overrides, writers, nextStage);
       if (!models) return;
       const evidence = await supervisePlan({
         ...sharedOptions(ctx, signal), models, onEvent,
@@ -557,7 +558,7 @@ export default function stageRunner(pi: ExtensionAPI) {
   const handlePlanCommand: Command = async (arg, ctx) => {
     const args = planCommandArgs(arg, ctx, planUsage);
     if (!args) return;
-    runPlanCommand(ctx, "Start stage runner and publish?", args.overrides, () => [], options => {
+    runPlanCommand(ctx, "Start stage runner and publish?", args.overrides, () => ({ writers: [] }), options => {
       const plan = path.resolve(ctx.cwd, args.target);
       return run({ ...options, cwd: path.dirname(plan), plan });
     });
@@ -567,8 +568,10 @@ export default function stageRunner(pi: ExtensionAPI) {
     const args = planCommandArgs(arg, ctx, resumeUsage);
     if (!args) return;
     const resume = { cwd: ctx.cwd, root, runId: args.target };
-    runPlanCommand(ctx, "Resume stage runner and publish?", args.overrides, () => inspectResume(resume).writers,
-      options => runResume({ ...options, ...resume }));
+    runPlanCommand(ctx, "Resume stage runner and publish?", args.overrides, () => {
+      const { writers, simplifiedBy, nextStage } = inspectResume(resume);
+      return { writers: simplifiedBy ? [...writers, simplifiedBy] : writers, nextStage };
+    }, options => runResume({ ...options, ...resume }));
   };
 
   pi.registerCommand("stage-runner", {
@@ -576,7 +579,7 @@ export default function stageRunner(pi: ExtensionAPI) {
     handler: handlePlanCommand,
   });
   pi.registerCommand("stage-runner-resume", {
-    description: `Resume an accepted execute checkpoint: ${resumeUsage}`,
+    description: `Resume an accepted checkpoint: ${resumeUsage}`,
     handler: handleResumeCommand,
   });
   pi.registerCommand("stage-runner-design", {

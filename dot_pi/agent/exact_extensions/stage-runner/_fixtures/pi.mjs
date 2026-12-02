@@ -151,7 +151,7 @@ if (failedWriter)
   );
 if (stage === "verify" && fail === "recover-limit") process.exit(1);
 if (process.env.FAIL !== "header") console.log(JSON.stringify({ type: "session", id: "fixture-1" }));
-if (process.env.FAIL === "hang" || process.env.FAIL === "timeout")
+if (fail === "hang" || fail === "timeout" || (fail === "hold-verify" && stage === "verify"))
   await new Promise((resolve) => setTimeout(resolve, 30000));
 if (noProgress) fs.writeFileSync(process.env.ARGV_LOG + ".once", "1");
 if (!fail && stage === "simplify") {
@@ -176,6 +176,7 @@ if (stage === "execute" && process.env.FAIL !== "progress" && !noProgress) {
   console.log(JSON.stringify({ type: "turn_end" }));
 }
 if (process.env.FAIL === "dirty") fs.writeFileSync("untracked", "dirty");
+if (stage === "verify" && fail === "dirty-verdict") fs.writeFileSync("verifier-edit", "preserve me");
 if (
   (failedWriter && !fs.existsSync(process.env.ARGV_LOG + ".once")) ||
   (process.env.FAIL === "recover-verify" &&

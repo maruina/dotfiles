@@ -91,6 +91,15 @@ test("rejects invalid supplied choices before opening any picker", async () => {
   assert.deepEqual(prompts, []);
 });
 
+test("verify resume excludes recovery and saved writers but not the unused simplify model", async () => {
+  const { ctx, signal, prompts } = modelContext();
+  const overrides = { ...modelOverrides, simplify: modelOverrides.verify };
+  assert.equal((await chooseStageModels(ctx, signal, overrides, ["bedrock/model-v1:0"], "verify"))?.verify.id, "reviewer");
+  await assert.rejects(chooseStageModels(ctx, signal, { ...overrides, execute: overrides.verify }, [], "verify"), /independent/);
+  await assert.rejects(chooseStageModels(ctx, signal, overrides, ["p/reviewer"], "verify"), /independent/);
+  assert.deepEqual(prompts, []);
+});
+
 test("a supplied verifier cannot match an interactive writer", async () => {
   const { ctx, signal, prompts } = modelContext("p/writer", "medium");
   await assert.rejects(chooseStageModels(ctx, signal, { simplify: modelOverrides.simplify, verify: "p/writer:off" }, []), /verify.*p\/writer.*independent/);

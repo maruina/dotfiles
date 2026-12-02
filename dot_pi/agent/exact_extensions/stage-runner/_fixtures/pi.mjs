@@ -171,6 +171,14 @@ if (!fail && stage === "simplify") {
   end("duplicate");
   for (let i = 1; i <= 16; i++) end(i);
 }
+if (stage === "execute" && fail === "clean-plan-blocked") {
+  fs.writeFileSync(JSON.parse(prompt.match(/^Handoff path: (.+)$/m)[1]), JSON.stringify({
+    schemaVersion: 1, stage, status: "blocked", summary: "No edits made",
+    blocker: { step: "Plan review", reason: "Ownership invariant is unresolved", evidence: "plan.md:12", nextAction: "Approve a plan correction" },
+  }), { mode: 0o600 });
+  console.log(JSON.stringify({ type: "agent_settled", aborted: false }));
+  process.exit(0);
+}
 if (stage === "execute" && process.env.FAIL !== "progress" && !noProgress) {
   completeTask();
   console.log(JSON.stringify({ type: "turn_end" }));

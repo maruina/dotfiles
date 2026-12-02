@@ -534,6 +534,7 @@ for (const failure of [
   "recover-blocked",
   "recover-refuse",
   "recover-dirty",
+  "clean-plan-blocked",
   "recover-cancel",
   "recover-cancel-identity",
   "events-unwritable",
@@ -875,6 +876,18 @@ for (const failure of [
       display.finish(controller.signal.aborted ? "canceled" : "stopped");
       throw error;
     });
+    if (failure === "clean-plan-blocked") {
+      await assert.rejects(result, /Execute blocked at Plan review: Ownership invariant is unresolved.*Approve a plan correction/);
+      const [runId] = fs.readdirSync(options.root);
+      assert.match(runId, /^run-/);
+      const bundle = path.join(options.root, runId);
+      assert.equal(fs.existsSync(path.join(bundle, "execute-1", "accepted.json")), false);
+      const events = fs.readFileSync(path.join(bundle, "events.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+      assert.ok(!events.some(event => event.phase === "recovery" || event.type === "published"));
+      assert.equal(events.at(-1).status, "stopped");
+      assert.equal(fs.existsSync(bare + ".pushes"), false);
+      return;
+    }
     if (checkpointRefusal) {
       await assert.rejects(result, /abort/i);
       const [source] = fs.readdirSync(options.root);

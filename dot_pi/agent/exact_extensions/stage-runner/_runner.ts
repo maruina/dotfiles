@@ -463,6 +463,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
       let recovered = false;
       let verificationEvidence: string | undefined;
       let executeTimeout: string | undefined;
+      let cleanExecuteBlocker: Error | undefined;
       let attemptedResume = false;
       async function runWithExecuteAutoResume() {
         const options = { ...o, onTurnEnd };
@@ -523,10 +524,18 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           } catch (handoffError) {
             throw Error(lastMessage ? `${handoffError}; last assistant message: ${safe(lastMessage)}` : String(handoffError));
           }
-          if (typeof h.status !== "string" || !["success", "VERIFIED"].includes(h.status)) throw Error(JSON.stringify(h));
-          if (stage === "verify") verificationEvidence = JSON.stringify(h);
-          if (stage !== "verify") clean();
-          if (stage === "execute") committedProgress(git("rev-parse", "HEAD"));
+          if (stage === "execute" && h.status === "blocked" && git("rev-parse", "HEAD") === prev &&
+              git("rev-parse", "--abbrev-ref", "HEAD") === branch &&
+              !git("status", "--porcelain=v1", "--untracked-files=all")) {
+            const blocker = h.blocker as Record<string, string>;
+            cleanExecuteBlocker = Error(safe(`Execute blocked at ${blocker.step}: ${blocker.reason} Next action: ${blocker.nextAction}`));
+            endOutcome = cleanExecuteBlocker.message;
+          } else {
+            if (typeof h.status !== "string" || !["success", "VERIFIED"].includes(h.status)) throw Error(JSON.stringify(h));
+            if (stage === "verify") verificationEvidence = JSON.stringify(h);
+            if (stage !== "verify") clean();
+            if (stage === "execute") committedProgress(git("rev-parse", "HEAD"));
+          }
         } finally {
           if (stage === "verify") {
             // Keep verdict evidence even if the snapshot check below rejects the attempt.
@@ -548,6 +557,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         if (await recoverStage(error)) return "verify";
         recovered = true;
       }
+      if (cleanExecuteBlocker) throw cleanExecuteBlocker;
       if (invalidationFailure) throw Error("Verify checkpoint invalidation failed");
 
       async function recoverStage(error: unknown) {

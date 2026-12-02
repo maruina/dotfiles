@@ -25,6 +25,9 @@
 | `codebase-research` | `skill-loader` | State reader and OSC status behavior affect multiple callers | Traced `readRunState()`, `rexActivity()`, and the runner lifecycle before editing |
 | `write` | `skill-loader` | Ledger and commit prose | Recorded findings with exact commands and names |
 | `learning-candidates` | `prompt-required` | Managed child environment affected the test suite | Recorded the test isolation requirement |
+| `cli-best-practices` | `skill-loader` | External supervisors consume command status | Used versioned NDJSON records and retained the human-facing status text |
+| `diataxis` | `skill-loader` | Operator and supervisor documentation | Separated the record table from operator steps |
+| `rex` | `agent-selected` | Live validation names a Rex session event stream | Confirmed a full pane ID selects its containing session in `rex events` |
 
 ## Implementation Contract
 ### Components Affected
@@ -158,11 +161,13 @@ Before implementation, the focused suite failed on the missing log and recovery 
 **Traces to:** All acceptance criteria
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/README.md`
 
-- [ ] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` (`Start or cancel a run`, `Recover in the Rex split`, `Investigate a retained lock`, and `Module reference` for `_state.ts`) to document the `events.jsonl` record table (including supervisor fallback for missing `run-end` after a crash/`SIGKILL` and ignoring a partial trailing line), `state.json` `recovery` metadata (`blockId`, `failureFile`, `working`, retained on uncertain stops), and OSC 7501 `[<runId>]` correlation for event-driven supervisors (no `dot_pi/agent/AGENTS.md` change needed because `AGENTS.md` summarizes only the high-level lifecycle commands). A failing unit test is not practical for prose documentation; validation uses `npm run test:all` and explicit `chezmoi diff`.
-- [ ] Run `cd dot_pi/agent && npm run test:all`; expect all unit, integration, typecheck, and smoke checks to pass.
-- [ ] Run `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/_state.ts ~/.pi/agent/extensions/stage-runner/_state.test.ts ~/.pi/agent/extensions/stage-runner/_runner.ts ~/.pi/agent/extensions/stage-runner/index.ts ~/.pi/agent/extensions/stage-runner/_runner.test.ts ~/.pi/agent/extensions/stage-runner/_integration.test.ts ~/.pi/agent/extensions/stage-runner/_fixtures/rex.mjs ~/.pi/agent/extensions/stage-runner/README.md` and verify every changed target matches the source edits.
-- [ ] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
-- [ ] Commit docs/verification ledger updates with `docs(stage-runner): document structured events and recovery metadata`.
+- [x] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` (`Start or cancel a run`, `Recover in the Rex split`, `Investigate a retained lock`, and `Module reference` for `_state.ts`) to document the `events.jsonl` record table (including supervisor fallback for missing `run-end` after a crash/`SIGKILL` and ignoring a partial trailing line), `state.json` `recovery` metadata (`blockId`, `failureFile`, `working`, retained on uncertain stops), and OSC 7501 `[<runId>]` correlation for event-driven supervisors (no `dot_pi/agent/AGENTS.md` change needed because `AGENTS.md` summarizes only the high-level lifecycle commands). A failing unit test is not practical for prose documentation; validation uses `npm run test:all` and explicit `chezmoi diff`.
+- [x] Run `cd dot_pi/agent && npm run test:all`; expect all unit, integration, typecheck, and smoke checks to pass.
+- [x] Run `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/_state.ts ~/.pi/agent/extensions/stage-runner/_state.test.ts ~/.pi/agent/extensions/stage-runner/_runner.ts ~/.pi/agent/extensions/stage-runner/index.ts ~/.pi/agent/extensions/stage-runner/_runner.test.ts ~/.pi/agent/extensions/stage-runner/_integration.test.ts ~/.pi/agent/extensions/stage-runner/_fixtures/rex.mjs ~/.pi/agent/extensions/stage-runner/README.md` and verify every changed target matches the source edits.
+- [x] Confirm `git diff --check origin/main...HEAD` exits 0 with no whitespace or conflict markers.
+- [x] Commit docs/verification ledger updates with `docs(stage-runner): document structured events and recovery metadata`.
+
+`env -u PI_STAGE_RUNNER_CHILD npm run test:all` passed: 469 fast tests passed, 4 skipped, 159 integration tests passed, and typecheck and the installed Pi offline smoke check passed. Explicit `chezmoi diff` covered all eight changed targets. `chezmoi cat` and `cmp` confirmed that all eight rendered files match the changed source files exactly. The repository and `dot_pi/agent/` guidance already cover lifecycle execution and validation; no `AGENTS.md` edit was needed. Live Rex observation remains pending after independent verification and authorized rollout. No apply or remote publication ran in this stage.
 
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
 

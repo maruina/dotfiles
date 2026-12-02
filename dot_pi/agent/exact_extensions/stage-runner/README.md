@@ -27,6 +27,8 @@ To roll back a `/stage-runner-design` change, stop active runs, confirm child ex
    Rex reports the active phase in a separate OSC 7501 record (`id=stage-runner`, `app=pi-stage-runner`). The record shows `working` during processing and `blocked` during a confirmation dialog (`kind=permission`) or while recovery waits for user action (`kind=question`). While the recovery pane's root record reports `working`, the runner record switches to `working`, and returns to `blocked` when the recovery pane stops working. It ends as `done`, `error`, or `clear` for completion, failure, or cancellation. Pi clears the child record on session shutdown. The runner does not write Pi's root record. Set `PI_PROGRAM_STATUS=0` to disable runner records.
 5. At exit, the runner clears the widget and writes the outcome and phase totals to the transcript. A duration does not mean the phase succeeded. Check the reported evidence directory if the runner stops.
 
+For external supervision, follow `program_status_changed` events with `rex events --session "$REX_BLOCK" --json`. Once a run has an ID, the runner appends ` [<runId>]` to the end of its `msg` text, including on `done` and `error`. It truncates the message body first so the suffix fits in the 2,048-byte limit. A `clear` record has no message. Use the ID to find the corresponding [run event log](#run-event-log).
+
 ## Resume an interrupted run
 1. After the runner stops, find the latest `To resume: /stage-runner-resume <run-id>` message in the invoking Pi transcript. When the runner accepts an execute slice or simplification, it records a checkpoint if its evidence passes validation. An earlier checkpoint message does not override a later `Cannot resume` message or a completed run.
 2. Run `/stage-runner-resume <run-id>` in interactive Pi in Rex. You can stay in your `main` checkout: the runner opens the original feature worktree from the run bundle. That worktree must still be at its original path, on the recorded feature branch, and clean at the accepted commit. No active or uncertain lock can remain. The runner continues at `execute`, `simplify`, or `verify`, as recorded in the validated `state.json`. Bundles without `state.json` can resume only at `execute`. If a resumed attempt stops before accepting a stage, the stop message can point back to the source run if that checkpoint is still eligible. You can use the same model flags as for `/stage-runner`. The verify model must differ from all saved writers and the selected `--execute` model, which can run fresh recovery. The verify model must also differ from the selected simplifier. When resuming at `verify`, the runner checks the saved simplifier instead of the unused `--simplify` selection. Publication still requires confirmation.
@@ -87,10 +89,14 @@ Use `/execute` for each remaining slice, then follow the full-feature `/simplify
 - **Execute or simplify failed:** The runner resumes the failed writer's saved session. If it cannot establish that session's identity, it stops. In the recovery pane, address the blocker, run the slice checks, leave a clean worktree, and exit Pi. An idle prompt is not an exit. In the invoking pane, review the commit range and completed tasks before accepting the recovered writer. Execute must have committed task progress; simplify can leave the candidate unchanged. Refusal stops the run.
 - **Verify failed or returned `BLOCKED`:** If the verifier left Git unchanged and an attempt remains, the split starts a fresh execute-model session with the failure details, not the verifier's transcript. Inspect the findings, repair the candidate, and exit with a clean worktree. Do not select the verifier model for repairs. A fresh verifier must check the full feature even if recovery changed nothing. The limit is three verifier launches, including startup failures. If the verifier changed Git state, inspect the worktree; the runner stops rather than asking a writer to adopt those edits. During ARP-fix verification, a `BLOCKED` or failed verify stops immediately without opening a recovery pane because new commits would invalidate the `finding -> fixSha` settlement mapping; repair locally and finish with `/arp-review` or manual settlement.
 
+During recovery, `state.json.recovery` records the failed `stage`, the absolute `failureFile` and `attemptDir`, and the Rex `blockId` after Rex identifies the split. The optional `working` field records the last status that the runner received from the recovery pane. The runner clears `recovery` when the pane exits or cancellation succeeds. On an uncertain stop, it retains the metadata and can omit `blockId` if Rex did not identify the split.
+
 ## Investigate a retained lock
 Closing an interactive Pi pane does not prove that Pi exited. If neither `rex wait` nor the original block's `last_exit` supplies an exit code, the runner stops, retains the worktree lock, and does not start the next stage.
 
 Run evidence lives under `~/.pi/agent/lifecycle-runs/`. Run directories use mode `0700`; private files use `0600`. The runner retains the newest 100 completed bundles, including stopped runs marked complete. It does not prune active or uncertain runs. Keep transcripts and failure details private; local permissions do not prevent Pi from sending context to its provider.
+
+If `events.jsonl` lacks a `run-end` record, treat the outcome as unresolved, even if the last complete line reports publication. A crash, `SIGKILL`, or a failed log write can leave the file without `run-end`. Ignore an incomplete trailing line. Check `state.json.status` and `updatedAt`, then use the lock's `pid` to check whether the original runner still owns the worktree. A stale timestamp alone does not prove exit.
 
 If lock release fails, the runner reports the failure and the lock path. If the run already stopped for another reason, the error also keeps the original stop reason and evidence path.
 
@@ -117,7 +123,23 @@ After checks pass, stop any active run and confirm its children have exited. Fro
 
 If installation or discovery fails, do not start a publication run. To roll back, stop the runner and confirm its children have exited. Revert the runner, profile resource, contract tests, and guidance together. Preview and reapply only the reviewed target files, including any file removals. Restart Pi and check command discovery and startup wording again. Preserve commits, private run bundles, and locks with uncertain owners. Rollback does not undo any GitHub or ARP write. The restored entrypoint does not use `_lock.ts`, `_plan.ts`, or `_child.ts` if those files remain after a rollback.
 
+## Run event log
+`/stage-runner` and `/stage-runner-resume` append newline-delimited JSON (NDJSON) to `~/.pi/agent/lifecycle-runs/<runId>/events.jsonl`. The file uses mode `0600`. Each complete line is at most 16 KiB and contains `schemaVersion: 1`, an ISO 8601 `ts`, the `runId`, and a `type`. Writes are best-effort: a log write failure does not stop a run or change its outcome.
+
+| `type` | Additional fields | When recorded |
+|---|---|---|
+| `run-start` | `plan`, `branch`, optional `resumedFrom` | When the runner reports the acquired run ID. |
+| `phase` | `phase`, optional `launch` and `slice` | On a phase transition. `slice` contains `number` and `title` when available. |
+| `recovery-opened` | `stage`, `blockId`, `failureFile`, `attemptDir` | Once per recovery attempt, after Rex identifies the split and the runner updates the lock. |
+| `recovery-status` | `stage`, `working` | When the runner receives the initial working status or a change from the recovery pane. |
+| `stage-accepted` | `stage`, `attempt`, `head`, `recovered` | After the runner writes `accepted.json`. `attempt` is the launch number in the attempt directory name. |
+| `published` | `url`, `number`, `head` | After the runner writes the `published` marker for a confirmed PR head. |
+| `resume-checkpoint` | `resumeRunId` | When the runner reports an eligible checkpoint. A later transition can invalidate it. |
+| `run-end` | `status`, `outcome`, `resume` | Last record after lock finalization and the resume decision. `status` is `completed`, `stopped`, or `uncertain`; `outcome` is a bounded summary; and `resume` is the eligible run ID or `null`. |
+
+`run-end.status` describes the command outcome. If the runner cannot release the lock after otherwise successful work, `run-end.status` is `stopped` even if `state.json.status` is `completed`.
+
 ## Module reference
 - `index.ts` registers commands. `_runner.ts` handles plan execution and startup coordination. `_design.ts` handles design stages.
-- `_lock.ts` handles worktree locks and private evidence. `_state.ts` reads and writes the atomic run manifest and commit verdict markers. `_plan.ts` reads plan structure. `_child.ts` launches RPC children and reads handoff files. `_handoff.ts` defines and validates stage-specific payloads.
+- `_lock.ts` handles worktree locks and private evidence. `_state.ts` reads and writes the atomic run manifest and commit verdict markers, and appends private run event records. `_plan.ts` reads plan structure. `_child.ts` launches RPC children and reads handoff files. `_handoff.ts` defines and validates stage-specific payloads.
 - `_publish.ts` handles GitHub publication. `_arp.ts` shares the ARP fix iteration between `_runner.ts` and `_arp-review.ts`. `_doctor.ts` checks readiness without publishing.

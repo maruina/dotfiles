@@ -29,13 +29,11 @@ export async function preparePrDraft(params: {
   const { evidence } = params;
   const agentDir = path.resolve(import.meta.dirname, "../..");
   const policyPath = ["skills", "exact_skills"]
-    .map((name) => path.join(agentDir, name, "reviewable-pr-workflow/SKILL.md"))
+    .map((name) => path.join(agentDir, name, "reviewable-pr-workflow/references/pr-drafting.md"))
     .find((file) => fs.existsSync(file));
-  if (!policyPath) throw new DraftError("reviewable-pr-workflow skill is unavailable");
+  if (!policyPath) throw new DraftError("reviewable-pr-workflow/references/pr-drafting.md is unavailable");
 
-  const instructions = fs
-    .readFileSync(policyPath, "utf8")
-    .match(/^## Shared PR drafting\n[\s\S]+?(?=^## Reporting$)/m)?.[0];
+  const instructions = fs.readFileSync(policyPath, "utf8").trim();
   if (!instructions || !evidence.verification) {
     throw new DraftError("drafting policy or verifier evidence is missing");
   }

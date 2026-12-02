@@ -4,7 +4,7 @@ Run a committed `plan.md` autonomously through execution, simplification, indepe
 Standalone PR review lives in the separate `arp-review/` extension (`/arp-review`).
 
 ## Commands
-- `/stage-runner <plan-path> [--execute <m>] [--simplify <m>] [--verify <m>]` — execute an unstarted committed plan, simplify once, verify independently, and publish the verified commit.
+- `/stage-runner <plan-path> [--continue] [--execute <m>] [--simplify <m>] [--verify <m>]` — execute a committed plan, simplify once, verify independently, and publish the verified commit. Add `--continue` when continuing from a clean completed slice boundary (for example after editing `plan.md` mid-run or completing earlier slices manually); it pins the updated `plan.md`, computes the full feature baseline from `merge-base(origin/<default-branch>, HEAD)`, and preserves prior writer provenance from `plan.md` and SQLite.
 - `/stage-runner-resume <run-id> [--execute <m>] [--simplify <m>] [--verify <m>]` — resume an interrupted run from an accepted `execute`, `simplify`, or `verify` checkpoint (can be run from `main`; opens the original worktree).
 - `/stage-runner-inspect [run-id]` — print a full diagnostic timeline of a run (latest run when omitted): status, branch, HEAD progression, every attempt's duration/turns/status, exact `pi --session '<file>'` command, handoff summary, errors, and stderr tail.
 - `/stage-runner-cancel` — cancel the active run cleanly (does not undo completed remote writes).

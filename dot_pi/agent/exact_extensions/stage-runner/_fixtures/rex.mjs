@@ -84,6 +84,12 @@ else if (args.includes("split")) {
     fs.writeFileSync(inspected, "");
     console.log(JSON.stringify({ child: { pid }, foreground }));
   }
+} else if (args.includes("events") && failure === "recover-cancel" && args.includes(session)) {
+  console.log(JSON.stringify({ type: "session_event", payload: { event: {
+    type: "block_event", payload: { block_id: block, creator_name: "com.superlogical.terminal",
+      name: "program_status_changed", payload: { id: "", record: { state: "working" } } },
+  } } }));
+  await delay(30000);
 } else if (args.includes("list")) console.log(JSON.stringify({ blocks: fs.existsSync(closed) ? [] : [{ block_id: block }] }));
 else if (args.includes("close") && args.includes(block)) fs.writeFileSync(closed, "");
 else process.exit(3);

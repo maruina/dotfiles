@@ -19,7 +19,7 @@ Use for chezmoi-managed dotfiles.
   dot_pi/agent/exact_extensions/            # ~/.pi/agent/extensions/ entrypoints
   dot_pi/agent/exact_extensions/_shared/    # shared helpers, not extension entrypoints
   dot_pi/agent/exact_scripts/               # ~/.pi/agent/scripts/
-  dot_pi/agent/models.json.tmpl             # ~/.pi/agent/models.json
+  dot_pi/agent/modify_models.json.tmpl      # ~/.pi/agent/models.json
   dot_config/private_fish/
   dot_ssh/config.tmpl
   run_onchange_brew-install.sh.tmpl
@@ -95,7 +95,7 @@ Inspect and test templates:
 ```bash
 chezmoi data
 chezmoi execute-template '{{ .chezmoi.os }}'
-chezmoi execute-template < ~/.local/share/chezmoi/dot_pi/agent/models.json.tmpl
+chezmoi cat ~/.pi/agent/models.json
 ```
 
 Validate Pi resources:
@@ -122,7 +122,7 @@ Use 1Password only. Never hardcode secrets:
 ```
 
 ## Pi models
-The work-profile `dd-ai-gateway` package provides the Datadog Gateway models. Keep model catalogs out of `dot_pi/agent/models.json.tmpl`; that template contains only local attribution headers and compatibility overrides for stock providers. Edit the template directly when you change the overlay. Do not sync generated catalogs into the template.
+The work-profile `dd-ai-gateway` package provides models under stock provider names. The `cost-router` package uses generated `ai-gw-*` providers as routing candidates. Keep the generated catalog out of `dot_pi/agent/modify_models.json.tmpl`. The template preserves existing `ai-gw-*` entries and manages the stock provider overlays.
 
 ## Completion workflow
 For verified changes, unless unsafe or the user asked for preview only:

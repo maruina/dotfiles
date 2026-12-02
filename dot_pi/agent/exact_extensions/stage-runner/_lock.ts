@@ -73,7 +73,8 @@ export function acquireRun(o: { cwd: string; root: string; signal: AbortSignal }
     try { throw failure(error); }
     finally { release(); }
   }
-  return { dir, signal, owner, ownsLock, complete, failure, release, lock, markUncertain: () => { uncertain = true; } };
+  return { dir, signal, owner, ownsLock, complete, failure, release, lock,
+    markUncertain: () => { uncertain = true; }, isUncertain: () => uncertain };
 }
 
 export function finalizeRun(release: () => void, lock: string, primary?: Error): void {

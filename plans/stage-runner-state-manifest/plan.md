@@ -17,6 +17,15 @@
 | `feature-worktree` | `prompt-required` | Required before writing `plan.md` | Created `maruina/stage-runner-state-manifest` from `origin/main` via Worktrunk |
 | `write` | `skill-loader` | Drafting durable Markdown plan | Applied direct, concrete prose and exact symbol/file naming |
 
+### Execution
+| Skill | Source | Why loaded | How used |
+|---|---|---|---|
+| `skill-loader` | `prompt-required` | Required before execution | Selected skills for the slice and recorded their use. |
+| `chezmoi` | `skill-loader` | Changed managed Pi source files | Kept edits in the source worktree and previewed the five explicit targets without applying them. |
+| `codebase-research` | `skill-loader` | Changed stage transitions and private evidence | Traced `supervise()`, lock ownership, evidence checks, and checkpoint readers before editing. |
+| `write` | `skill-loader` | Updated the plan ledger and terminal messages | Kept terminal summaries short and directed operators to the evidence without copying child errors into `state.json`. |
+| `learning-candidates` | `prompt-required` | Managed-child test environment changed test behavior | Recorded the test environment requirement for later review. |
+
 ## Implementation Contract
 ### Components Affected
 | Component | Files | Responsibility | Verification |
@@ -141,18 +150,24 @@ The system SHALL support resuming a stopped run from `state.json` (cross-checked
 ## Execution Plan
 ### Slice 1: Atomic `_state.ts` leaf module and state persistence in `supervise()`
 ### Task 1: Add `_state.ts` and write `state.json` on every transition in `supervise()`
+**Execution writer:** openai/gpt-6.2-sol
+
 **Delivers:** Leaf module `_state.ts` (`RunState`, `ResumableStage`, `StateStatus`, `writeRunState`, `readRunState`) with unit tests, wired into `supervise()` per the State Transition Table, and verified by an integration assertion on the final `state.json`.
 **Blocked by:** None
 **Traces to:** Requirement: Atomic `state.json` run manifest
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/_state.ts`, `dot_pi/agent/exact_extensions/stage-runner/_state.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/_lock.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.ts`, `dot_pi/agent/exact_extensions/stage-runner/_integration.test.ts`
 
-- [ ] Install dependencies in `dot_pi/agent/` with `npm ci --ignore-scripts` if `dot_pi/agent/node_modules` is absent.
-- [ ] Add failing unit tests in `_state.test.ts` covering `writeRunState()`/`readRunState()` (atomic `0o600` write, round-trip read, absent file returns `undefined`, invalid `schemaVersion`/bad OID/invalid `nextStage`/invalid `status`/non-private mode throws) and failing integration assertions in `_integration.test.ts` checking `state.json` on a completed full run (`status: "completed"`, `nextStage: null`, `writers`, `simplifiedBy`, `published`) and on an uncertain stop (`status: "uncertain"`, `nextStage: null`).
-- [ ] Expose `isUncertain: () => boolean` from `acquireRun()` in `_lock.ts` (reflecting both `markUncertain()` and `owner(state)`).
-- [ ] Create `dot_pi/agent/exact_extensions/stage-runner/_state.ts` importing only from `_lock.ts` and `../_shared/fs.ts` (zero cycles) implementing `RunState`, `ResumableStage`, `StateStatus`, `writeRunState()`, and `readRunState()`.
-- [ ] Wire `supervise()` in `_runner.ts` to persist `state.json` at every hook in the State Transition Table (`after-run-json`, `startup-rebase`, `phase-change`, `execute-accepted`, `simplify-accepted`, `verify-recovery-done`, `verify-accepted`/`publish-start`, `published`, success-path `complete`, and `catch-stop` after `failure()` before `finally`, skipping uninitialized state and appending any write error to `primary.message`), and record `simplifiedBy` in `simplify-N/accepted.json` (keep existing `resume-checkpoint` emission unchanged until Task 2).
-- [ ] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all tests, cycle check, and typecheck to pass.
-- [ ] Commit with `feat(stage-runner): persist atomic state.json run manifest`.
+- [x] Install dependencies in `dot_pi/agent/` with `npm ci --ignore-scripts` if `dot_pi/agent/node_modules` is absent.
+- [x] Add failing unit tests in `_state.test.ts` covering `writeRunState()`/`readRunState()` (atomic `0o600` write, round-trip read, absent file returns `undefined`, invalid `schemaVersion`/bad OID/invalid `nextStage`/invalid `status`/non-private mode throws) and failing integration assertions in `_integration.test.ts` checking `state.json` on a completed full run (`status: "completed"`, `nextStage: null`, `writers`, `simplifiedBy`, `published`) and on an uncertain stop (`status: "uncertain"`, `nextStage: null`).
+- [x] Expose `isUncertain: () => boolean` from `acquireRun()` in `_lock.ts` (reflecting both `markUncertain()` and `owner(state)`).
+- [x] Create `dot_pi/agent/exact_extensions/stage-runner/_state.ts` importing only from `_lock.ts` and `../_shared/fs.ts` (zero cycles) implementing `RunState`, `ResumableStage`, `StateStatus`, `writeRunState()`, and `readRunState()`.
+- [x] Wire `supervise()` in `_runner.ts` to persist `state.json` at every hook in the State Transition Table (`after-run-json`, `startup-rebase`, `phase-change`, `execute-accepted`, `simplify-accepted`, `verify-recovery-done`, `verify-accepted`/`publish-start`, `published`, success-path `complete`, and `catch-stop` after `failure()` before `finally`, skipping uninitialized state and appending any write error to `primary.message`), and record `simplifiedBy` in `simplify-N/accepted.json` (keep existing `resume-checkpoint` emission unchanged until Task 2).
+- [x] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all tests, cycle check, and typecheck to pass.
+- [x] Commit with `feat(stage-runner): persist atomic state.json run manifest`.
+
+**Slice 1 evidence:** The focused unit tests failed before `_state.ts` existed. The completed and two retained-lock integration fixtures failed before `supervise()` wrote `state.json`. All passed with the implementation. `README.md` and `dot_pi/agent/AGENTS.md` were inspected; Task 4 updates their operator guidance together with the resume and verdict behavior.
+
+**Test environment:** The first `npm test` run inherited `PI_STAGE_RUNNER_CHILD=1`. Five TUI tests failed because their hooks intentionally return early in managed children. With `PI_STAGE_RUNNER_CHILD` unset only for the test subprocess, `npm test` passed (464 passed, 4 skipped), `npm run test:integration` passed (153 passed), and `npm run typecheck` passed. The tests that verify child behavior set the flag explicitly. The five explicit `chezmoi diff` targets and `git diff --check` also passed. No targets were applied.
 
 ### Slice 2: Multi-phase `/stage-runner-resume`, verdict invalidation, docs, and final verification
 ### Task 2: Enable multi-phase resume (`execute`, `simplify`, `verify`) from `state.json` with pointer validation, provenance, and legacy fallback
@@ -195,3 +210,6 @@ Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/v
 
 ## Post-publication validation
 - **Live `state.json` inspection on next `/stage-runner` run:** After independent `/verify`, apply targets with `chezmoi --source "$PWD" apply`, restart Pi in Rex, and run `/stage-runner` on the next plan (structured event supervision). Owner: `@maruina`. Trigger: after `/verify` passes and targets are applied. Expected evidence: `~/.pi/agent/lifecycle-runs/<run-id>/state.json` exists with mode `0600` and tracks `phase`, `currentHead`, `writers`, `simplifiedBy`, and `published`. Gates: building structured event supervision on top of `state.json`.
+
+## Learning candidates
+- 2026-12-02: A managed `/execute` child exports `PI_STAGE_RUNNER_CHILD=1`, so the default `npm test` command can exercise the child branch in tests that expect a normal TUI session. Unset it only for the test subprocess. Evidence: `dot_pi/agent/exact_extensions/lifecycle-preflight.test.mjs:245` expected `handled` but got `continue` with the inherited flag.

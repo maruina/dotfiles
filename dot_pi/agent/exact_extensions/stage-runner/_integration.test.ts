@@ -1330,6 +1330,11 @@ for (const failure of [
         entries.find((n) => n.startsWith("run-"))!,
       );
       assert.equal(fs.existsSync(path.join(bundle, "completed")), !retained);
+      if (retained) {
+        const state = JSON.parse(fs.readFileSync(path.join(bundle, "state.json"), "utf8"));
+        assert.equal(state.status, "uncertain");
+        assert.equal(state.nextStage, null);
+      }
       if (failure === "recover-cancel") {
         assert.equal(fs.readFileSync(log + ".term", "utf8"), fs.readFileSync(log + ".ready", "utf8"));
         assert.deepEqual(JSON.parse(fs.readFileSync(log + ".pid.exit", "utf8")), { exit_code: -1 });
@@ -1394,6 +1399,17 @@ for (const failure of [
       const verified = JSON.parse(
         fs.readFileSync(path.join(options.root, bundle, "verify-4", "accepted.json"), "utf8"),
       ).head;
+      const stateFile = path.join(options.root, bundle, "state.json");
+      const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+      assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
+      assert.equal(state.schemaVersion, 1);
+      assert.equal(state.status, "completed");
+      assert.equal(state.nextStage, null);
+      assert.equal(state.base, state.originalHead);
+      assert.equal(state.currentHead, verified);
+      assert.deepEqual(state.writers, ["p/a"]);
+      assert.equal(state.simplifiedBy, "p/a");
+      assert.deepEqual(state.published, { url: `https://github.com/${owner}/demo/pull/1`, number: 1, head: verified });
       assert.equal(
         git("--git-dir=" + bare, "rev-parse", "feature")
           .toString()

@@ -15,6 +15,7 @@ import { designStages, type DesignOptions } from "./_design.ts";
 import { DraftError, prepareDraft } from "./_draft.ts";
 import { assertCleanBranch, createGitRunner, isDefaultBranch, resolveOriginDefaultBranch } from "./_git.ts";
 import { runStartupRebase } from "./_startup.ts";
+import { writeRunState, type RunState } from "./_state.ts";
 
 export { prepareDraft };
 export type { DesignOptions };
@@ -200,8 +201,16 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     [id(o.models.execute), id(o.models.simplify), id(o.models.verify)],
     (o.env ?? process.env).PI_STAGE_RUNNER_CHILD === "1",
   );
-  const { dir, signal, owner, ownsLock, complete, failure, release, lock, markUncertain } = acquireRun(o, resume?.input.runId);
+  const { dir, signal, owner, ownsLock, complete, failure, release, lock, markUncertain, isUncertain } = acquireRun(o, resume?.input.runId);
   const runId = path.basename(dir);
+  let state: RunState | undefined;
+  const persistState = (next: RunState) => {
+    writeRunState(dir, next);
+    state = next;
+  };
+  const updateState = (changes: Partial<RunState>) => {
+    if (state) persistState({ ...state, ...changes, updatedAt: new Date().toISOString() });
+  };
   let acceptedExecute = false;
   let primary: Error | undefined;
   let pending: { head: string; fixes: FindingFix[]; evidence: string } | undefined;
@@ -221,8 +230,13 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
       throw Error("Choose an independent verifier who did not write this feature");
     let verifies = 0, slices = 0;
     const now = o.now ?? (() => performance.now());
-    const phase = (phase: Exclude<Phase, "recovery">, launch?: number, slice?: PlanSlice) =>
-      o.onEvent({ type: "phase", phase, launch, at: now(), ...(slice && { slice }) });
+    const phase = (
+      event: { phase: Exclude<Phase, "recovery">; launch?: number; slice?: PlanSlice } | { phase: "recovery"; message: string },
+      changes?: Partial<RunState>,
+    ) => {
+      updateState({ ...changes, phase: event.phase, verifies });
+      o.onEvent({ type: "phase", at: now(), ...event });
+    };
     const message = (message: string) => o.onEvent({ type: "message", message });
     const publication = publisher(cwd, o.profilePath, env, signal);
     const { target, remoteHead } = await publication.inspect();
@@ -277,6 +291,11 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     privateFile(path.join(dir, "run.json"), JSON.stringify({ base, blob, plan, models: o.models, target, originalHead, pinnedBase, remoteHead,
       ...(resume && { resumedFrom: resume.input.runId }),
     }));
+    persistState({
+      schemaVersion: 1, runId, status: "running", phase: "init", nextStage: "execute", acceptedAttempt: null,
+      plan, cwd, branch, base, blob, originalHead, pinnedBase, currentHead: originalHead, writers: [...writers],
+      verifies, reviewedHeads, ...(resume && { resumedFrom: resume.input.runId }), updatedAt: new Date().toISOString(),
+    });
     if (needsRebase && pinnedBase) {
       base = await runStartupRebase({
         o,
@@ -295,10 +314,11 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         git,
         clean,
         ancestor,
-        onStartupPhase: () => phase("startup"),
+        onStartupPhase: () => phase({ phase: "startup" }),
         message,
         markUncertain,
       });
+      updateState({ base, currentHead: base });
     }
     let remaining = unchecked(initial), n = 0;
     async function runStageAttempt(stage: Stage): Promise<Stage | undefined> {
@@ -341,7 +361,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
       let onTurnEnd: (() => void) | undefined;
       let executeSliceNumber = 0;
       if (stage === "execute") {
-        phase(stage, ++slices, slice);
+        phase({ phase: stage, launch: ++slices, ...(slice && { slice }) });
         executeSliceNumber = slice?.number ?? slices;
         if (slice) {
           const reportTasks = (plan: string) =>
@@ -364,7 +384,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           };
         }
       } else {
-        phase(stage, stage === "verify" && !pending ? verifies : undefined);
+        phase({ phase: stage, launch: stage === "verify" && !pending ? verifies : undefined });
       }
       function committedProgress(head: string) {
         const next = unchecked(git("show", head + ":" + rel));
@@ -494,7 +514,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
             " Continue in the Recovery pane, then exit Pi."
           : `Fix the ${stageName} failure in the Recovery pane, then exit Pi to continue.`;
         if (executeTimeout) message(recoveryMessage);
-        o.onEvent({ type: "phase", phase: "recovery", at: now(), message: recoveryMessage });
+        phase({ phase: "recovery", message: recoveryMessage });
         await recovery({
           cwd,
           label: executeTimeout ? `Recovery: Execute slice ${executeSliceNumber} (wall-clock timeout)` : `Recovery: ${stageName}`,
@@ -516,11 +536,13 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           writers.add(writer);
         }
         if (fresh) {
-          git("merge-base", "--is-ancestor", prev, git("rev-parse", "HEAD"));
+          const head = git("rev-parse", "HEAD");
+          git("merge-base", "--is-ancestor", prev, head);
           privateFile(
             path.join(folder, "recovered.json"),
             JSON.stringify({ writers: [...writers], evidence: "fresh writer; verdict required" }),
           );
+          updateState({ currentHead: head, writers: [...writers], nextStage: null });
         }
         return fresh;
       }
@@ -551,11 +573,13 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         clean();
         if (git("rev-parse", "HEAD") !== head) throw Error("Candidate changed during approval");
       }
+      const simplifiedBy = stage === "simplify" ? id(o.models.simplify) : undefined;
       privateFile(
         path.join(folder, "accepted.json"),
         JSON.stringify({
           head,
           writers: [...writers],
+          simplifiedBy,
           status: stage === "verify" ? "VERIFIED" : "success",
           evidence: recovered
             ? "operator acceptance"
@@ -564,8 +588,12 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
               : "validated handoff",
         }),
       );
+      if (stage === "verify") return publishAndReview();
+      const nextStage = stage === "execute" ? (remaining.length ? "execute" : "simplify") : "verify";
+      if (stage === "execute") acceptedExecute = true;
+      updateState({ phase: stage, currentHead: head, writers: [...writers], nextStage,
+        acceptedAttempt: path.basename(folder), simplifiedBy });
       if (stage === "execute") {
-        acceptedExecute = true;
         if (remaining.length) {
           const eligible = (() => {
             try { readCheckpoint({ ...o, runId }, { owns: ownsLock, active: true }); return true; }
@@ -577,11 +605,10 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
           if (eligible) o.onEvent({ type: "resume-checkpoint", runId });
         }
       }
-      if (stage === "verify") return publishAndReview();
-      return stage === "execute" && remaining.length ? "execute" : stage === "execute" ? "simplify" : "verify";
+      return nextStage;
 
       async function publishAndReview(): Promise<"verify" | undefined> {
-        phase("publish");
+        phase({ phase: "publish" }, { currentHead: prev, nextStage: null });
         await priorPublication?.checkHead(signal);
         const checkCandidate = () => {
           signal.throwIfAborted();
@@ -603,12 +630,13 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         const headDir = reviewedHeads ? path.join(dir, `arp-head-${reviewedHeads + 1}`) : dir;
         if (headDir !== dir) fs.mkdirSync(headDir, { mode: 0o700 });
         privateFile(path.join(headDir, "published"), publishedHead);
+        if (target.review) reviewedHeads++;
+        updateState({ published: { url: published.url, number: published.number, head: prev }, reviewedHeads });
         message("Published " + publishedHead);
         if (!target.review) return;
         approved = { ...approved, pr: published.url };
         priorPublication = published;
-        reviewedHeads++;
-        phase("review");
+        phase({ phase: "review" });
         message(`Checking ARP for ${publishedHead} (head ${reviewedHeads} of 3; 20-minute deadline)`);
         const findings = await reviewPublished({
           dir: headDir, repo: target.repo, number: published.number, url: published.url, head: prev,
@@ -626,7 +654,7 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
         message(`Open findings for ${publishedHead}: ${open}`);
         if (reviewedHeads >= 3) throw Error(`${publishedHead}; limit of three reviewed heads; open findings: ${open}`);
         try {
-          phase("fix");
+          phase({ phase: "fix" });
           const fixDir = path.join(dir, `arp-fix-${reviewedHeads}`);
           fs.mkdirSync(fixDir, { mode: 0o700 });
           const fixOut = path.join(fixDir, "handoff.json");
@@ -656,13 +684,24 @@ async function supervise(o: Options, resume?: { input: ResumeInput; checkpoint: 
     }
     let stage: Stage | undefined = "execute";
     while (stage) stage = await runStageAttempt(stage);
-    complete(target.review ? "VERIFIED; ARP complete" : "VERIFIED");
+    const outcome = target.review ? "VERIFIED; ARP complete" : "VERIFIED";
+    complete(outcome);
+    updateState({ status: "completed", nextStage: null, outcome });
     return dir;
   } catch (error) {
     const operatorDetail = error instanceof ArpOperatorError ? error.detail : "";
     const pendingDetail = pending ? `; fix candidate ${pending.head}; finding IDs: ${pending.fixes.map((f) => f.id).join(", ")}` : "";
     primary = failure(error, operatorDetail + pendingDetail);
     if (error instanceof ArpOperatorError) primary = new ArpOperatorError(error.detail, primary.message);
+    if (state) {
+      const uncertain = isUncertain();
+      try {
+        updateState({ status: uncertain ? "uncertain" : "stopped", nextStage: uncertain ? null : state.nextStage,
+          outcome: uncertain ? "Run stopped; inspect the retained lock" : "Run stopped; inspect the run evidence" });
+      } catch (writeError) {
+        primary.message += "; failed to write state.json: " + safe(String(writeError));
+      }
+    }
     throw primary;
   } finally {
     try { finalizeRun(release, lock, primary); }

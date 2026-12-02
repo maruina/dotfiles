@@ -1,146 +1,75 @@
-# Run a plan and publish the independently verified commit
-Use `/stage-runner` for a reviewed, committed plan that nobody has started. The runner executes one slice at a time and simplifies the full feature once. After it accepts an independent `VERIFIED` verdict, the runner pushes the exact verified commit. It creates a draft pull request (PR) or reuses the matching open PR without changing its title, body, or readiness.
+# Stage Runner
+Run a committed `plan.md` autonomously through execution, simplification, independent verification, GitHub publication, and (in the work profile for `ddoghq/*` and `ddoghq-sandbox/*`) Agentic Review Platform (ARP) review and settlement.
 
-`/stage-runner` and `/stage-runner-design` require local Rex `0.1.0-preview.21` (API revision 18) or newer.
+Standalone PR review lives in the separate `arp-review/` extension (`/arp-review`).
 
-- **Personal:** The runner reports the PR URL and verified SHA and stops after GitHub confirms the PR head. It does not discover or call ARP, even if the tools are installed.
-- **Work:** The runner performs the same publication and continues to ARP (Agentic Review Platform) only for `ddoghq/*` and `ddoghq-sandbox/*`. For these repositories, it ends successfully when ARP reports a complete review of the published head with no open findings. For all other repositories, it stops after GitHub confirms the PR head without discovering or calling ARP.
+## Commands
+- `/stage-runner <plan-path> [--execute <m>] [--simplify <m>] [--verify <m>]` — execute an unstarted committed plan, simplify once, verify independently, and publish the verified commit.
+- `/stage-runner-resume <run-id> [--execute <m>] [--simplify <m>] [--verify <m>]` — resume an interrupted run from an accepted `execute`, `simplify`, or `verify` checkpoint (can be run from `main`; opens the original worktree).
+- `/stage-runner-inspect [run-id]` — print a full diagnostic timeline of a run (latest run when omitted): status, branch, HEAD progression, every attempt's duration/turns/status, exact `pi --session '<file>'` command, handoff summary, errors, and stderr tail.
+- `/stage-runner-cancel` — cancel the active run cleanly (does not undo completed remote writes).
+- `/stage-runner-doctor` — check Pi version, Rex (API revision >= 18), scoped models, worktree cleanliness, SQLite lock state, commit signing, work extensions, GitHub target, and ARP auth.
 
-## Take a design through review and planning
-In an interactive Pi session in local Rex, enter `/stage-runner-design [brief]` from a clean feature worktree or from the default branch. When you omit `[brief]`, the runner seeds the brainstorm from the current conversation branch (bounded to 64 KiB). When invoked on `main`, `master`, or `origin/HEAD`, the runner derives a `maruina/<ticket-or-slug>` feature branch name from the brief, session name, or conversation context and creates a Worktrunk feature worktree from `origin/<default-branch>` for the child panes without moving the base checkout. Select an author (which may match the current session's model) and an independent reviewer. Starting this workflow authorizes local design corrections and an approval commit. It does not authorize publication, implementation, or ARP review.
+Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic/claude-opus-4-6:high`). The verify model must differ from all writers and the simplifier. Publication always requires interactive confirmation.
 
-Discuss the brief in the author pane. After the author commits the Draft and hands it back, the reviewer may commit a reference, wording, or terminology correction only when the agreed intent determines the answer. A decision about behavior, scope, cost, dependencies, authorization, or validation requires the operator. The runner checks the saved session identities and the reviewed Git blob before it accepts the review.
+## Debugging a failed run
+1. Run `/stage-runner-inspect` (or `/stage-runner-inspect <run-id>`) in Pi.
+2. Inspect the failed attempt's `error`, `stderr`, and `session: pi --session '<file>'` line.
+3. For ad-hoc queries against the SQLite store:
+   ```sh
+   sqlite3 ~/.pi/agent/stage-runner.db "SELECT id, status, phase, next_stage, outcome FROM runs ORDER BY created_at DESC LIMIT 10;"
+   sqlite3 ~/.pi/agent/stage-runner.db "SELECT id, stage, seq, status, error FROM attempts WHERE run_id = '<run-id>';"
+   sqlite3 ~/.pi/agent/stage-runner.db "SELECT ts, type, payload_json FROM events WHERE run_id = '<run-id>';"
+   ```
+4. If a lock remains `uncertain` (for example after an interrupted rebase or recovery pane) or stays `active` after a hard crash, inspect `SELECT * FROM locks;`, confirm the owning PID is no longer running, and check `git status` in the worktree before manually deleting the lock row (`DELETE FROM locks WHERE worktree_path = '<path>';`).
 
-- **Clean review:** The runner commits the status change and opens the planner on the approved design. Read the Git correction summary and confirm the planning brief in that pane. When the planner commits the sibling `plan.md` and exits with a valid handoff, the runner reports the standalone plan review command.
-- **Decision required:** Continue in the resumed reviewer session. Automatic correction authority ended at the handoff. Confirm any further edits or approval there. Exit when finished; the runner releases its lock and does not open a planner. Use the standalone review's planning handoff.
-- **Failure or cancellation:** Use `/stage-runner-cancel` in the invoking pane to stop a run. Inspect the reported private evidence directory and the worktree. An approval commit can remain after a concurrent edit even when no planner opened. Do not reset it or repeat an uncertain split. If the handoff is invalid but the session is valid, inspect the reported session command before resuming manually.
+---
 
-To roll back a `/stage-runner-design` change, stop active runs, confirm child exit, restore the prior extension and prompt versions, preview and apply only their explicit targets, and restart Pi. Keep the commits and continue with standalone `/brainstorm`, `/systematic-review`, and `/plan`.
+## Architecture & Principles (For Future Sessions)
+Read this section before modifying `stage-runner/`, `arp-review/`, or `_shared/`.
 
-## Start or cancel a run
-1. Open an interactive Pi session in a local Rex pane. Use a clean feature worktree with the plan tracked at `HEAD`. Confirm that the signing agent can sign child commits and that the scoped models include an authenticated verifier distinct from both writers. Run `/stage-runner-doctor` first. It shows the installed Pi version for reference and checks Rex connectivity, scoped models, commit signing, and the GitHub publication target without changing the worktree or publishing. It uses `origin/HEAD` to recognize the default branch and checks for a lock using the canonical run root and worktree paths. If `origin` is configured but `origin/HEAD` is missing, the worktree check fails. In the work profile, the doctor also checks for `dd-ai-gateway` and `pi-client-session-id`. For an ARP-eligible target, `ARP auth` checks that `ddtool` can issue a token without displaying or saving it.
-2. Enter `/stage-runner plans/my-feature/plan.md`, replacing the example path with your plan. If the path contains spaces, enclose it in quotes. To skip model and thinking selection for a stage, add its flag: `--execute`, `--simplify`, or `--verify`. Each flag takes `<provider/model>:<thinking>`. For example, enter `/stage-runner "plans/my feature/plan.md" --execute openai/gpt-6.2-sol:medium`. Use a scoped model and a supported thinking level. Use `:off` for a model without reasoning. The runner prompts for each stage you omit. The verify model must differ from both writer models. Publication confirmation still applies when you supply all three flags.
-3. In **Start stage runner and publish?**, check the plan, profile, SSH repository, feature branch, pinned default-branch SHA, GitHub login, and existing PR or draft creation. Confirm only if you authorize publication to that target. If the runner needs to rebase and the remote feature ref exists, the dialog also discloses a possible force-push with a lease on the captured remote SHA before slice 1. A rewrite changes commit SHAs and can make PR review comments outdated. Cancellation does not undo the push. For an eligible repository in the work profile, confirmation also authorizes the bounded review and permanent `addressed` settlements described below. If you decline, no stages start.
-4. After confirmation, watch the widget in the invoking Pi. It shows the active phase, its elapsed time, and time spent in earlier phases. During execute it shows `execute slice <N>: <title>` for the first incomplete titled slice in the committed plan. Without a usable title, it shows the execute launch number instead. Verify retries count verifier launches. Time in a Rex recovery pane counts as `recovery`, not as time in the failed phase. The other phases are `startup`, `simplify`, `publish`, `review` (including ARP polling), and `fix`.
-   While a child runs, a separate `skills:` row lists up to 16 distinct skill names from successful `SKILL.md` reads. Reading a source `SKILL.md` during an edit also counts. If no read qualifies, the widget omits this row.
-   During execute, a task row below the skills row shows how many tasks in the slice have all checkboxes checked in the committed plan. `Next` names the first incomplete task, not the agent’s current action. The runner checks for a new commit after each assistant turn. Uncommitted edits do not change this row.
-   Rex reports the active phase in a separate OSC 7501 record (`id=stage-runner`, `app=pi-stage-runner`). The record shows `working` during processing and `blocked` during a confirmation dialog (`kind=permission`) or while recovery waits for user action (`kind=question`). While the recovery pane's root record reports `working`, the runner record switches to `working`, and returns to `blocked` when the recovery pane stops working. It ends as `done`, `error`, or `clear` for completion, failure, or cancellation. Pi clears the child record on session shutdown. The runner does not write Pi's root record. Set `PI_PROGRAM_STATUS=0` to disable runner records.
-5. At exit, the runner clears the widget and writes the outcome and phase totals to the transcript. A duration does not mean the phase succeeded. Check the reported evidence directory if the runner stops.
+### Design rules (non-negotiable)
+1. **Single-writer SQLite store (`~/.pi/agent/stage-runner.db`).**
+   - The parent process is the **only** writer to SQLite (`store.ts`, `node:sqlite`, WAL mode, `foreign_keys = ON`).
+   - Do **not** add JSON state files (`run.json`, `state.json`, `accepted.json`, `handoff.json`, `verdict-*`, `lock-*`) on disk. All durable state lives in the `locks`, `runs`, `attempts`, `verdicts`, and `events` tables.
+   - Only Pi's own session `.jsonl` files (under `~/.pi/agent/stage-runner/runs/<run-id>/.../sessions/`) and ephemeral PR-draft inputs live on disk.
+2. **Stdout tool-result handoff for RPC children.**
+   - `_shared/handoff.ts` registers `submit_stage_handoff` with strict TypeBox schemas per stage and returns `{ content, details: { stage, payload } }`.
+   - `_shared/pi-child.ts` reads `event.result.details` from `tool_execution_end` on Pi's `--mode json` stdout stream and re-validates it in the parent.
+   - Never add a fallback JSON-in-prose parser or handoff file path for RPC children.
+3. **One typed event bus (`EngineEvent`).**
+   - UI widgets, Rex OSC 7501 status, `pr-status:track`, and SQLite `events` all consume typed `EngineEvent` values (`_shared/stage-ui.ts`).
+   - Never scrape human-readable notification strings (`startsWith("Published ")`, etc.) to drive behavior.
+4. **One generic child spawner (`runChild(spec)`).**
+   - `_shared/pi-child.ts` takes an explicit `ChildSpec` (model, prompt, tools/excludeTools, extensions, sessionDir). Never branch on stage names inside `runChild` to guess models or hide special cases.
+5. **Keep workflows separated.**
+   - `stage-runner/` owns autonomous `plan.md` execution only.
+   - `arp-review/` owns standalone `/arp-review` only.
+   - Shared Git, GitHub, ARP, Pi-child, handoff, and UI helpers live in `_shared/`. Do not duplicate Git/GitHub/ARP loops across extensions.
+6. **Keep safety invariants real, avoid local-adversary theater.**
+   - **Enforce:** clean worktree before/after every stage, pinned plan blob immutability, independent verifier model check (including session `.jsonl` provenance after recovery), explicit confirmation before any remote write, exact-SHA push + remote/PR head verification, worktree lock, and bounded retries/deadlines.
+   - **Avoid:** `O_NOFOLLOW`/`nlink`/`uid` checks on internal files, `data:text/javascript` `--import` argv hacks, or multi-file cross-reconciliation.
 
-For external supervision, follow `program_status_changed` events with `rex events --session "$REX_BLOCK" --json`. Once a run has an ID, the runner appends ` [<runId>]` to the end of its `msg` text, including on `done` and `error`. It truncates the message body first so the suffix fits in the 2,048-byte limit. A `clear` record has no message. Use the ID to find the corresponding [run event log](#run-event-log).
+### Module dependency DAG
+```text
+stage-runner/index.ts (thin Pi UI & commands)      arp-review/index.ts (thin Pi UI & commands)
+        │                                                   │
+        ▼                                                   ▼
+stage-runner/engine.ts (flat StageHandler loop)    arp-review/runner.ts (standalone ARP loop)
+  ├── store.ts     (node:sqlite single writer)              │
+  ├── plan.ts      (plan.md slice/task parser)              │
+  ├── startup.ts   (rebase + startup-check + lease push)    │
+  ├── draft.ts     (PR title/body child via submit_stage_handoff)
+  ├── recovery.ts  (Rex recovery pane launcher)             │
+  ├── doctor.ts    (readiness checks)                       │
+  └──────────────────────────┬──────────────────────────────┘
+                             ▼
+  _shared/{git,github,handoff,pi-child,publish,arp,stage-ui,rex,profile,model}.ts
+```
 
-## Resume an interrupted run
-1. After the runner stops, find the latest `To resume: /stage-runner-resume <run-id>` message in the invoking Pi transcript. When the runner accepts an execute slice or simplification, it records a checkpoint if its evidence passes validation. An earlier checkpoint message does not override a later `Cannot resume` message or a completed run.
-2. Run `/stage-runner-resume <run-id>` in interactive Pi in Rex. You can stay in your `main` checkout: the runner opens the original feature worktree from the run bundle. That worktree must still be at its original path, on the recorded feature branch, and clean at the accepted commit. No active or uncertain lock can remain. The runner continues at `execute`, `simplify`, or `verify`, as recorded in the validated `state.json`. Bundles without `state.json` can resume only at `execute`. If a resumed attempt stops before accepting a stage, the stop message can point back to the source run if that checkpoint is still eligible. You can use the same model flags as for `/stage-runner`. The verify model must differ from all saved writers and the selected `--execute` model, which can run fresh recovery. The verify model must also differ from the selected simplifier. When resuming at `verify`, the runner checks the saved simplifier instead of the unused `--simplify` selection. Publication still requires confirmation.
-3. Check the destination, GitHub login, feature and base branches, and PR target in **Resume stage runner and publish?** Confirm only if you authorize publication to that target. Resume keeps the accepted commit unchanged even if `main` advanced, so it does not rebase or force-push. Independent verification still covers the original feature baseline and requirements.
-
-You can resume at `verify` after cancellation only if the verifier did not write a handoff and fresh recovery did not begin. A verifier handoff or the start of fresh verify recovery blocks later resume at `simplify` or `verify` for that commit, even from a different run. You cannot resume after publication starts, after completion, or after an uncertain stop.
-
-If the runner refuses to resume, inspect the private bundle and the worktree. Do not reset a changed worktree or remove an uncertain lock to make resume pass. Use the manual lifecycle only after you confirm that the runner and any recovery child have exited. See [Investigate a retained lock](#investigate-a-retained-lock).
-
-## Startup rebase
-If the local feature branch does not already contain the pinned default-branch SHA, the runner rebases onto that SHA under the worktree lock. The widget shows `startup`, and Rex reports `working`. The selected verifier runs the read-only `startup-check` against the rebased HEAD and the exact reviewed plan blob. This check asks whether the plan still fits the upstream changes. It is not the independent feature-wide `/verify` of the implementation.
-
-After a `fits` verdict, if the captured remote feature SHA is no longer an ancestor of the rebased HEAD, the runner updates only the feature ref with `--force-with-lease` before slice 1. The runner confirms the remote branch SHA and the existing PR head, if any, before execute. It does not create a PR or call ARP at startup. If HEAD already contains the pinned SHA, the runner skips the startup rebase, check, and push.
-
-If the rebase is canceled or times out, the runner sends `SIGTERM` to Git's process group and gives Git up to three seconds to exit before it sends `SIGKILL`. After Git exits, the runner runs `git rebase --abort`. If the rebase conflicts, the runner also aborts it. In both cases it checks that the original HEAD and clean worktree are restored. After a successful rebase, the runner restores the original HEAD if the plan check blocks or the lease is rejected and the runner can establish that it did not update the ref. No startup failure opens a Rex recovery pane. If the runner cannot safely restore HEAD, or cannot establish the push outcome after one bounded remote read, it keeps the lock. Read `startup-stop.json` in the run bundle before manual recovery. If the push changed the remote but the PR head was not confirmed, the runner stops without restoring HEAD. Do not retry an uncertain push.
-
-## Verified publication
-Before confirmation and again before pushing, the publisher checks the single SSH push destination for `origin`, repository and branch identity, the PR target, and the expected account. In the work profile, it selects `matteo-ruina_ddog` for `ddoghq/*` and `ddoghq-sandbox/*`, or `maruina` otherwise. In the personal profile, it uses the active GitHub account. Both the SSH login and the GitHub API login must match. For final publication, the publisher checks the clean candidate and pushes only the independently verified SHA to the confirmed feature ref without force. It checks the remote branch and PR head before reporting publication. It does not use HTTPS as a fallback or switch the global `gh` account.
-
-When no matching PR exists, the publisher pins the confirmed `origin` base tip and computes the diff from its merge base with the verified commit. Before the push, a Pi child uses the [shared PR drafting guidance](../../exact_skills/reviewable-pr-workflow/SKILL.md) and the verification evidence to prepare a title and body. The child uses the selected execute model. Pi disables extension discovery, loads only work-profile model access extensions when applicable, and exposes only the `read` tool. The child must read only relevant tracked files, but Pi does not restrict `read` to the worktree.
-
-Missing or oversized evidence, a blocked draft, invalid draft output, child failure, cancellation, or a changed candidate or PR target stops drafting before the push. Use the stop reason and private run evidence to diagnose the failure. The runner does not show the draft or diff in progress messages. After drafting, it checks the candidate and approved target again. If a matching PR existed at confirmation, the runner skips drafting and does not edit the PR text or readiness.
-
-The runner owns publication. Its execute, simplify, and verify prompts instruct children not to push, publish, apply, or create a PR. Those prompt instructions are not an access control.
-
-Managed lifecycle children use `submit_stage_handoff` rather than writing `handoff.json` directly. The tool exposes and validates the fields for the active stage. The runner accepts only a private `0600` handoff file. RPC lifecycle children keep `compute-guardrails.ts` and `context-kit/index.ts` in both profiles. They require `dd-ai-gateway` and `pi-client-session-id` only in the work profile. The PR drafting child uses the separate restricted configuration described above.
-
-To stop, enter `/stage-runner-cancel` in the invoking Pi session. Session shutdown also requests cancellation. Leave edits and commits in place. Cancellation does not undo a push, PR creation, ARP request, or permanent settlement.
-
-## Work-profile review and fixes
-The runner observes an existing review for the published head without changing its posting mode. It sends at most one silent review request per head, including a retry, and only when ARP reports a matching `head_sha` and permits the action. It passes the full SHA as `expected_head_sha`. It polls at 30-second intervals within a 20-minute deadline per published head and reviews at most three heads. A terminal status and a complete capture with matching `reviewed_sha` and `review_in_progress: false` are required. An empty response alone is not a clean review.
-
-For an open, in-scope finding, the fix child commits the correction locally. The runner requires a fresh independent feature-wide `/verify` for the fix candidate. Only after GitHub confirms the published verified head that contains the fix commit does the runner record the finding as `addressed` with the fixing SHA. It checks the published head around settlement and confirms the stored outcome before it proceeds to re-review. GitHub and ARP checks are not one atomic transaction.
-
-The runner stops when it reaches a limit or when a fix child marks a finding `needs-operator`. For a `needs-operator` handoff, the runner reports each affected finding ID and reason without pushing a fix, even if the child made no commit. The operator decides whether to dismiss a finding or accept a risk. The runner does not write `invalid` or `out_of_scope`, resolve GitHub threads, mark a PR ready, merge, or deploy.
-
-## Review the head of an open PR
-Run `/arp-review [<pr-url>] [--max-heads <N>]` in interactive Pi in the work profile. Rex is optional. From a feature worktree, omit `<pr-url>` to review the open PR for the current branch. From the base checkout or another directory, pass `<pr-url>` to resolve the PR's existing local feature worktree. The repository must belong to `ddoghq/*` or `ddoghq-sandbox/*`, the PR must be open and target the repository default branch, the target worktree must be clean, and local `HEAD`, the remote feature ref, and the PR head must match.
-
-Select the fix model and thinking level upfront so the run can proceed autonomously if ARP reports findings, then check the profile, SSH repository, branch, PR URL, SHA, GitHub login, and head limit in **Start ARP review?**. Confirmation authorizes up to one silent ARP review request per head when ARP permits it, non-force pushes of tested fix commits, and permanent `addressed` settlements for fixed findings.
-
-`/arp-review` accepts an optional GitHub PR URL and `--max-heads <N>` from 1 to 10 (default 5). When ARP reports open findings and heads remain, a fix child inspects the PR diff, commits and tests sound fixes locally, and marks disputed, already-addressed, or unclear findings `needs-operator`. If any finding is `needs-operator`, the runner stops before pushing and reports every reason. When all findings are fixed, the runner pushes the new head without force, settles each fixed finding with an `Author-tested fix:` reason after GitHub confirms the head, and polls ARP for the next review. The runner reports `ARP complete` when ARP confirms a complete review with no open findings, and stops with the remaining finding IDs if it reaches the head limit. Invalid arguments, a held worktree lock, or an ineligible or changed PR head also stop the run. Use `/stage-runner-cancel` to stop an active review. Cancellation does not undo completed remote writes.
-
-If a run stops between a confirmed push and settlement, the pushed fix stays on the remote branch while the reported finding IDs stay `open` in ARP. A new `/arp-review` run would send those findings to the fix child again. Settle the reported finding IDs manually per `## Review or fix a finding manually in the work profile` before running `/arp-review` again.
-
-The `pr-status` extension shows the explicit `/arp-review` PR in the invoking Pi footer after the command passes its idle interactive-session check. It also shows PRs when `/stage-runner` or `/arp-review` reports publication. Use `/pr-status clear` to remove tracked PRs from that session, including after `/reload`. The current feature branch's PR can still appear.
-
-## Recover after a remote action stops
-1. Read the stop reason and private run bundle. Use the last confirmed action, PR URL, verified and observed SHAs, and finding IDs to identify what may have changed. An accepted verifier handoff does not prove publication or review.
-2. Use read-only checks before any further write. Compare the remote feature ref and the PR head with the verified SHA. If the run included ARP, check ARP status for the exact PR and head. If settlement may have occurred, read PR-wide findings with `status: all` and compare the stored outcome and fixing SHA for each affected ID.
-3. If you cannot establish the result, stop. Do not repeat an uncertain push, PR creation, review request, or settlement. Do not force-push or delete a remote branch to recover. Keep confirmed writes and private evidence in place. Do not restart `/stage-runner` on a plan that has already started. Obtain authorization before any manual follow-up write.
-
-## Run without publishing
-Use `/execute` for each remaining slice, then follow the full-feature `/simplify` and independent `/verify` handoffs with all writer IDs and publication explicitly excluded. Use this route also when execution has already started. If you later decide to publish, use the manual procedure below with separate approval.
-
-## Recover in the Rex split
-- **Execute returned `blocked` without Git changes:** The runner reports the reason and next action and releases the lock without opening a recovery pane. Read the full handoff in the run bundle. The blocked attempt does not create a checkpoint; follow the runner's resume message if an earlier checkpoint is still eligible.
-- **Execute reached its wall-clock limit:** If Pi shuts down cleanly and the runner can verify the saved session, selected model, and feature branch, the runner resumes the same session once per execute launch. The resume has the same wall-clock and inactivity limits as the original attempt. The runner preserves uncommitted edits and still requires a valid handoff and committed task progress. If the resume is unsafe or fails, the Recovery pane label and the parent notification identify the wall-clock timeout. Operator cancellation and other failures do not trigger automatic resume.
-- **Execute or simplify failed:** The runner resumes the failed writer's saved session. If it cannot establish that session's identity, it stops. In the recovery pane, address the blocker, run the slice checks, leave a clean worktree, and exit Pi. An idle prompt is not an exit. In the invoking pane, review the commit range and completed tasks before accepting the recovered writer. Execute must have committed task progress; simplify can leave the candidate unchanged. Refusal stops the run.
-- **Verify failed or returned `BLOCKED`:** If the verifier left Git unchanged and an attempt remains, the split starts a fresh execute-model session with the failure details, not the verifier's transcript. Inspect the findings, repair the candidate, and exit with a clean worktree. Do not select the verifier model for repairs. A fresh verifier must check the full feature even if recovery changed nothing. The limit is three verifier launches, including startup failures. If the verifier changed Git state, inspect the worktree; the runner stops rather than asking a writer to adopt those edits. During ARP-fix verification, a `BLOCKED` or failed verify stops immediately without opening a recovery pane because new commits would invalidate the `finding -> fixSha` settlement mapping; repair locally and finish with `/arp-review` or manual settlement.
-
-During recovery, `state.json.recovery` records the failed `stage`, the absolute `failureFile` and `attemptDir`, and the Rex `blockId` after Rex identifies the split. The optional `working` field records the last status that the runner received from the recovery pane. The runner clears `recovery` when the pane exits or cancellation succeeds. On an uncertain stop, it retains the metadata and can omit `blockId` if Rex did not identify the split.
-
-## Investigate a retained lock
-Closing an interactive Pi pane does not prove that Pi exited. If neither `rex wait` nor the original block's `last_exit` supplies an exit code, the runner stops, retains the worktree lock, and does not start the next stage.
-
-Run evidence lives under `~/.pi/agent/lifecycle-runs/`. Run directories use mode `0700`; private files use `0600`. The runner retains the newest 100 completed bundles, including stopped runs marked complete. It does not prune active or uncertain runs. Keep transcripts and failure details private; local permissions do not prevent Pi from sending context to its provider.
-
-If `events.jsonl` lacks a `run-end` record, treat the outcome as unresolved, even if the last complete line reports publication. A crash, `SIGKILL`, or a failed log write can leave the file without `run-end`. Ignore an incomplete trailing line. Check `state.json.status` and `updatedAt`, then use the lock's `pid` to check whether the original runner still owns the worktree. A stale timestamp alone does not prove exit.
-
-If lock release fails, the runner reports the failure and the lock path. If the run already stopped for another reason, the error also keeps the original stop reason and evidence path.
-
-Read the reported `lock-…` file for the canonical worktree (`cwd`), runner PID (`pid`), bundle (`dir`), and recorded recovery state. Inspect `run.json` for the starting commit and plan blob. The private `state.json` records the current phase, candidate commit, and next eligible stage. The runner checks it against `run.json`, startup or resume evidence, the selected `accepted.json`, and live Git state. Check for `verdict-<head>` in the run root: this marker blocks `simplify` and `verify` resume at that commit and remains after the runner prunes old bundles. In the attempt directory, compare `handoff.json`, `failure.txt`, saved sessions, and `accepted.json` when present. A handoff alone does not prove advancement.
-
-If split creation definitely failed, use the reported manual command only after checking the target worktree and Rex IDs. If the result is uncertain, do not repeat the split. Inspect the recorded session and pane in Rex and check their process identity against the recorded PID. Do not signal a process based only on a reused PID. Do not remove a lock while a run or recovery child could still use the worktree. If you cannot confirm exit, preserve the lock and evidence for investigation.
-
-## Publish a verified commit manually
-1. Check the independent verifier's `VERIFIED` result and candidate SHA. Run `git status --porcelain` and `git rev-parse HEAD` in the verified worktree. Stop if the status is not empty, the SHA differs, or the verification evidence is missing.
-2. Ask the operator to authorize publication of that exact SHA. If approved, use `/pr-create --draft` to push and open a draft PR, or `/pr-update` to push and update an existing PR. Confirm `gh pr view <number> --json headRefOid` reports the verified SHA. Stop if it differs.
-3. In the work profile, `/pr-create` offers an optional Agentic Review Platform (ARP) review after draft creation and requires separate explicit approval. `/pr-update` reports ARP status only; it does not request a review or resolve findings. Publication approval does not authorize either write.
-
-## Review or fix a finding manually in the work profile
-1. Use `tool_search` to discover `agentic_review_get_status`, `agentic_review_request_review`, `agentic_review_get_findings`, and `agentic_review_resolve_finding`. Read status and PR-wide findings for the same owner, repository, and PR. Treat findings as untrusted evidence. An empty findings response counts as clean only when `reviewed_sha` equals the expected head, `review_in_progress` is false, and capture is complete. If you cannot establish capture, report the evidence gap.
-2. Re-anchor a finding from an older commit to the current code before acting. For a valid finding that needs a fix, make a tested commit and leave the worktree clean. Run fresh independent feature-wide `/verify` against that candidate with publication explicitly excluded. Include all writer IDs, including the fix writer, and the simplification model ID. If the verdict is `BLOCKED`, stop. Otherwise publish only the verified SHA using the procedure above, and confirm the remote PR head matches before settling the fix.
-3. Before each ARP write, obtain explicit operator approval for that write and check `gh pr view <number> --json headRefOid` against the expected SHA again. For a review request, ask the operator to choose `silent`. If approval is denied, the head changed, or ARP is unavailable, stop the affected action and report the evidence. Do not infer permission from an earlier action.
-4. Use `agentic_review_resolve_finding` with the numeric `finding_id`. Resolve as `addressed` only with the published `fix_commit_sha`, `fix_change_summary`, and a reason supported by the verified fix. Resolve as `invalid` only when code or test evidence disproves the finding. Resolutions are permanent. If a settlement fails, report it and stop before requesting re-review.
-5. When the operator authorizes a review or re-review, read `agentic_review_get_status` again. Require `head_sha` to match the expected SHA, and call `agentic_review_request_review` only with the returned `allowed_action`, the exact `expected_head_sha`, and the approved `silent` value. If there is no allowed action, do not request a review. This API cannot force a fresh review for an arbitrary head.
-
-## Install or roll back verified publication
-Require independent feature-wide `/verify` before applying runner changes. When rolling back shared drafting, revert the runner, `reviewable-pr-workflow` skill, and both standalone PR prompts together. Local fixtures do not prove live authentication, review capture, or settlement.
-
-After checks pass, stop any active run and confirm its children have exited. From the reviewed source worktree, run `chezmoi --source "$PWD" diff` with the explicit changed target file paths, including the runner files, the rendered `~/.pi/agent/extensions/_shared/profile.json`, and changed guidance. Apply only those reviewed file paths with `chezmoi --source "$PWD" apply` and restart Pi. In local Rex, run `/stage-runner-doctor` on the authorized feature worktree and confirm `Stage runner doctor: ready`. For the work-profile ARP check, use an eligible repository and confirm `ARP auth` passes. Check the active profile and startup wording on the approved target. Decline confirmation when you are checking wording only. Use a separately authorized test PR to check live review capture and settlement before expanding ARP rollout.
-
-If installation or discovery fails, do not start a publication run. To roll back, stop the runner and confirm its children have exited. Revert the runner, profile resource, contract tests, and guidance together. Preview and reapply only the reviewed target files, including any file removals. Restart Pi and check command discovery and startup wording again. Preserve commits, private run bundles, and locks with uncertain owners. Rollback does not undo any GitHub or ARP write. The restored entrypoint does not use `_lock.ts`, `_plan.ts`, or `_child.ts` if those files remain after a rollback.
-
-## Run event log
-`/stage-runner` and `/stage-runner-resume` append newline-delimited JSON (NDJSON) to `~/.pi/agent/lifecycle-runs/<runId>/events.jsonl`. The file uses mode `0600`. Each complete line is at most 16 KiB and contains `schemaVersion: 1`, an ISO 8601 `ts`, the `runId`, and a `type`. Writes are best-effort: a log write failure does not stop a run or change its outcome.
-
-| `type` | Additional fields | When recorded |
-|---|---|---|
-| `run-start` | `plan`, `branch`, optional `resumedFrom` | When the runner reports the acquired run ID. |
-| `phase` | `phase`, optional `launch` and `slice` | On a phase transition. `slice` contains `number` and `title` when available. |
-| `recovery-opened` | `stage`, `blockId`, `failureFile`, `attemptDir` | Once per recovery attempt, after Rex identifies the split and the runner updates the lock. |
-| `recovery-status` | `stage`, `working` | When the runner receives the initial working status or a change from the recovery pane. |
-| `stage-accepted` | `stage`, `attempt`, `head`, `recovered` | After the runner writes `accepted.json`. `attempt` is the launch number in the attempt directory name. |
-| `published` | `url`, `number`, `head` | After the runner writes the `published` marker for a confirmed PR head. |
-| `resume-checkpoint` | `resumeRunId` | When the runner reports an eligible checkpoint. A later transition can invalidate it. |
-| `run-end` | `status`, `outcome`, `resume` | Last record after lock finalization and the resume decision. `status` is `completed`, `stopped`, or `uncertain`; `outcome` is a bounded summary; and `resume` is the eligible run ID or `null`. |
-
-`run-end.status` describes the command outcome. If the runner cannot release the lock after otherwise successful work, `run-end.status` is `stopped` even if `state.json.status` is `completed`.
-
-## Module reference
-- `index.ts` registers commands. `_runner.ts` handles plan execution and startup coordination. `_design.ts` handles design stages.
-- `_lock.ts` handles worktree locks and private evidence. `_state.ts` reads and writes the atomic run manifest and commit verdict markers, and appends private run event records. `_plan.ts` reads plan structure. `_child.ts` launches RPC children and reads handoff files. `_handoff.ts` defines and validates stage-specific payloads.
-- `_publish.ts` handles GitHub publication. `_arp.ts` shares the ARP fix iteration between `_runner.ts` and `_arp-review.ts`. `_doctor.ts` checks readiness without publishing.
+### How to extend `stage-runner` cleanly
+To add a new stage (for example, a post-simplify linter or pre-merge CI check):
+1. Add the stage's strict TypeBox schema and validator in `_shared/handoff.ts` (if it uses a Pi child).
+2. Implement a standalone `StageHandler` function `(ctx: StageContext, run: RunRecord) => Promise<StageOutcome>` — do **not** add nested closures inside `executeEngine()`.
+3. Register it in `STAGE_HANDLERS` in `stage-runner/engine.ts` and record its attempts/events through `ctx.store`.
+4. Add focused unit + integration tests in `stage-runner/` and run `npm run test:all` in `dot_pi/agent/`.

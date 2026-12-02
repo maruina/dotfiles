@@ -69,12 +69,8 @@ test("retired prompts and legacy migrations are absent and unreferenced", () => 
 });
 
 test("stage-runner contract hooks match lifecycle prompts", () => {
-  for (const name of ["execute.md", "simplify.md", "verify.md", "systematic-review.md"]) {
-    assert.ok(prompt(name).includes("submit_stage_handoff"), `${name} must reference submit_stage_handoff`);
-  }
-  assert.ok(prompt("plan.md").includes("PI_DESIGN_INPUT"));
-  assert.ok(prompt("brainstorm.md").includes("managed design-draft child"));
   for (const name of ["execute.md", "simplify.md", "verify.md"]) {
+    assert.ok(prompt(name).includes("submit_stage_handoff"), `${name} must reference submit_stage_handoff`);
     assert.match(prompt(name), /Skip `resolve-worktree`/i, `${name} must skip resolve-worktree in stage-runner mode`);
   }
 });
@@ -125,7 +121,7 @@ test("managed writer prompts use one slice writer location and require the hando
   assert.match(execute, /\*\*Execution writer:\*\* <id>` inside the completed slice/);
   assert.equal((execute.match(/\*\*Execution writer:/g) ?? []).length, 1);
   assert.match(execute, /Never commit .*\*\*In progress\*\*/);
-  for (const name of ["execute.md", "simplify.md", "systematic-review.md"]) {
+  for (const name of ["execute.md", "simplify.md"]) {
     assert.doesNotMatch(prompt(name), /submit_stage_handoff`\s*\(or /, name);
   }
 });

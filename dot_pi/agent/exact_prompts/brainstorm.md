@@ -13,8 +13,6 @@ Use this command to clarify what problem to solve, who it affects, the desired o
 Do not write implementation code, scaffold application files, or finalize product or design decisions without user confirmation. For Large/Risky work (or when the user asks for a design doc), the default terminal state is a committed `design.md` in a feature worktree. For Small and Medium work, a concise chat alignment brief is sufficient unless the user asks for a durable `design.md`.
 </HARD-GATE>
 
-In a managed design-draft child, stay in this worktree and branch, commit a Draft for independent comprehension review at every size, and follow the runner's draft handoff instructions.
-
 ## Input
 Use `$ARGUMENTS` when provided; otherwise use the current conversation. If neither contains a relevant problem, ask what the user wants to brainstorm.
 
@@ -36,7 +34,7 @@ Before writing any artifact or handing off to `/plan`, summarize the agreed fram
 Do not write to Jira or Confluence unless requested.
 
 ## Design comprehension gate (Large/Risky only)
-For **Large/Risky** durable designs (and managed design-draft children), require a fresh, design-only comprehension review before final approval. After the user confirms the alignment brief, write and commit `design.md` with `Status: Draft` on line 2, then stop and ask the user to start `/new` and run `/systematic-review <absolute-path-to-design.md>`. The reviewer session owns applying confirmed comprehension fixes and recording `Status: Approved`.
+For **Large/Risky** durable designs, require a fresh, design-only comprehension review before final approval. After the user confirms the alignment brief, write and commit `design.md` with `Status: Draft` on line 2, then stop and ask the user to start `/new` and run `/systematic-review <absolute-path-to-design.md>`. The reviewer session owns applying confirmed comprehension fixes and recording `Status: Approved`.
 
 Small and Medium designs do not require a separate comprehension-review session unless the user asks for one.
 

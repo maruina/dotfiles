@@ -22,9 +22,7 @@ Load `skill-loader` first.
 - **Other path / no target** — use `resolve-worktree` without `$GLOB`, or default to the current repository root.
 
 ## Design-only review
-For a managed design-review only, commit unambiguous fixes within the runner's stated limits, review the final text, and submit the handoff via `submit_stage_handoff`. Do not change status; on `clean`, `/stage-runner-design` commits `Status: Approved` automatically. This authority ends when you write the handoff; later turns require standalone confirmation.
-
-Run in a fresh `/new` session (or a newly created stage-runner child session) with only the design as task context. If earlier conversation already supplied the proposal's meaning, stop and request a fresh session. Load `skill-loader` and `write`; do not read code, sibling artifacts, or prior conversation to complete its meaning.
+Run in a fresh `/new` session with only the design as task context. If earlier conversation already supplied the proposal's meaning, stop and request a fresh session. Load `skill-loader` and `write`; do not read code, sibling artifacts, or prior conversation to complete its meaning.
 
 Restate **What this proposes** and **How it works today** from the document alone, then answer: **What changes for the user? What could go wrong? What exactly am I being asked to approve?** Report missing information without guessing. Do not request implementation details, reopen settled choices, or claim technical correctness.
 

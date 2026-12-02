@@ -1,10 +1,10 @@
 # Stage Runner Model Flag CLI Implementation Plan
 > Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add explicit `--execute`, `--simplify`, and `--verify` `<provider/model:thinking>` flags to `/stage-runner` and `/stage-runner-resume` so operators and orchestrator agents can select models without navigating six interactive TUI menus while preserving the publication confirmation gate.
-**Smallest user-feedback slice:** Parse and validate `--execute`, `--simplify`, and `--verify` flags in `index.ts`, resolve them against `ctx.scopedModels` and supported thinking levels (falling back to interactive `ctx.ui.select()` only for omitted stages), and document the flags in `README.md` and `AGENTS.md`.
+**Goal:** Add explicit `--execute`, `--simplify`, and `--verify` `<provider/model:thinking>` flags to `/stage-runner` and `/stage-runner-resume` so operators (and Rex-driving agents) can select models without navigating six interactive TUI menus while preserving the publication confirmation gate.
+**Smallest user-feedback slice:** Parse and validate `--execute`, `--simplify`, and `--verify` flags in `index.ts`, resolve them against `ctx.scopedModels` and supported thinking levels via a pure `chooseStageModels()` helper (falling back to interactive `ctx.ui.select()` only for omitted stages), and document the flags in `README.md` and `AGENTS.md`.
 **Out of Scope:** Bypassing the publication confirmation dialog (`Start stage runner and publish?` / `Resume stage runner and publish?`). Adding flags to `/stage-runner-design` or `/arp-review` (deferred to a follow-up if needed). Replacing `run.json`/`accepted.json` with `state.json` or adding structured event files (handled in separate subsequent PRs).
-**Architecture:** Add a pure argument parser (`parsePlanCommandArgs`) and model-spec resolver (`resolveStageChoice`) in `dot_pi/agent/exact_extensions/stage-runner/index.ts`. `handlePlanCommand` and `handleResumeCommand` parse arguments before calling `runPlanCommand`, which resolves supplied stage flags against `ctx.scopedModels`, verifier independence exclusions, and `getSupportedThinkingLevels()`, falling back to `selectModel()` when a stage flag is absent.
+**Architecture:** Add a pure argument parser (`parsePlanCommandArgs`), model-spec resolver (`resolveStageChoice`), and three-stage selector (`chooseStageModels`) in `dot_pi/agent/exact_extensions/stage-runner/index.ts`. `handlePlanCommand` and `handleResumeCommand` parse arguments before calling `runPlanCommand`, which validates flag syntax and calls `chooseStageModels()` to resolve supplied stage flags against `ctx.scopedModels`, verifier independence exclusions, and `getSupportedThinkingLevels()`, falling back to `selectModel()` when a stage flag is absent.
 **Tech Stack:** TypeScript (Node.js ESM), Node `node:test`, Pi Coding Agent extension API, `@earendil-works/pi-ai` (`getSupportedThinkingLevels`), chezmoi.
 
 ---
@@ -25,9 +25,10 @@
 | Documentation & guidance | `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md` | Document optional `--execute`, `--simplify`, and `--verify` flags for `/stage-runner` and `/stage-runner-resume` | `npm test` (`lifecycle-prompts.test.mjs`) + explicit `chezmoi diff` |
 
 ### Key Decisions
-- **Split model spec on the last `:`:** Model IDs can contain `/` (e.g. `openai/gpt-6.2-sol`, matched via `qualifiedId(m.provider, m.id)`), while thinking levels (`low`, `medium`, `high`, `xhigh`, `max`) contain no colons. Splitting on the last `:` cleanly separates `<qualified-model-id>` from `<thinking>`.
+- **Split model spec on the last `:`:** Model IDs can contain `/` or `:` (for example, `openai/gpt-6.2-sol` or Bedrock `...-v1:0`, matched via `qualifiedId(m.provider, m.id)`), while thinking levels (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; models without reasoning accept only `:off`) contain no colons. Splitting on the last `:` cleanly separates `<qualified-model-id>` from `<thinking>`.
+- **Require quotes for plan paths with spaces:** Tokenizing flags means unquoted paths containing spaces (which previously worked because `arg.trim()` was treated as one path) now fail as an extra positional argument. This is an accepted CLI trade-off documented in `README.md`.
 - **Keep publication confirmation interactive:** Explicit model flags skip only the six `ctx.ui.select()` menus; `Start stage runner and publish?` and `Resume stage runner and publish?` remain required so no remote push or PR creation occurs without confirmation.
-- **Fail fast before Rex or UI pickers:** Unknown flags, duplicate flags, missing values, extra positionals, or syntactically invalid specs (`missing :` or blank model/thinking) fail with a usage error before calling `checkRex` or opening any `ctx.ui.select()`.
+- **Fail fast on first argument error before Rex or UI pickers:** Deliberately fail on the first invalid argument (unknown flag, duplicate flag, missing value including a next token starting with `--`, extra positional, unterminated quote, or missing `:`) with a clear usage error before calling `checkRex` or opening any `ctx.ui.select()`.
 
 ### Implementation Constraints
 - Edit only chezmoi source files under `dot_pi/agent/`.
@@ -39,8 +40,8 @@
 - Control characters in invalid argument errors remain neutralized by existing `ctx.ui.notify` / `runExclusive` sanitization.
 
 ### Failure Modes to Handle
-- **Invalid flag syntax (unknown flag, duplicate flag, missing value, extra positional, missing `:`, blank model or thinking):** Notify usage error and return immediately without starting a run or calling `checkRex`.
-- **Unscoped model, unsupported thinking level, or dependent `--verify` model:** Throw a clear error inside `runPlanCommand` naming the stage and invalid model/thinking without falling back to `ctx.ui.select()`.
+- **Invalid flag syntax (unknown flag, duplicate flag, missing value including a following `--` token, extra positional / unquoted path with spaces, unterminated quote, missing `:`, blank model or thinking):** Notify usage error and return immediately without starting a run or calling `checkRex`.
+- **Unscoped model, unsupported thinking level, or dependent `--verify` model:** Throw a clear error inside `chooseStageModels()` naming the stage and invalid model/thinking without falling back to `ctx.ui.select()`.
 - **Quoted plan path with spaces (e.g. `"/tmp/my plan/plan.md" --execute ...`):** Tokenize quoted arguments cleanly without splitting on spaces inside quotes.
 
 ### Rollout and Rollback
@@ -49,11 +50,11 @@
 - **Rollback:** Revert the PR commit on `main`, reapply `index.ts`, `_index.test.ts`, `README.md`, and `AGENTS.md`, and restart Pi.
 
 ### Test Strategy
-- **Unit & contract seam (`npm test`):** `_index.test.ts` covers `parsePlanCommandArgs()` (positional + flags in any order, `--flag=value`, quoted paths with spaces, duplicate/unknown/missing-value/extra-positional errors) and `resolveStageChoice()` / command handler integration (resolves all 3 flags with 0 `ctx.ui.select()` calls, falls back to `select()` for omitted flags, rejects unscoped model, rejects unsupported thinking level, rejects `--verify` matching `--execute`, `--simplify`, or resume `writers`).
+- **Unit & contract seam (`npm test`):** `_index.test.ts` covers `parsePlanCommandArgs()` (positional + flags in any order, `--flag=value`, quoted paths with spaces, unquoted paths with spaces, unterminated quotes, missing value when next token starts with `--`, duplicate/unknown/extra-positional/missing-colon errors), `chooseStageModels()` (all 3 flags with 0 `ctx.ui.select()` calls, partial flags mixing interactive `execute` pick with `--verify` exclusion, model supporting only `:off`, unscoped model, unsupported thinking level, dependent `--verify` matching `--execute`/`--simplify`/resume `writers`), and handler parse-failure tests before `checkRex` / `ctx.ui.select()`.
 - **Typecheck & integration (`npm run typecheck`, `npm run test:integration`, `npm run test:all`):** Verify zero cycles, zero type errors, and unchanged integration behavior.
 
 ### Validation Limits
-- Unit tests mock `ctx.scopedModels` and `ctx.ui.select()` rather than launching a live Pi TUI (accepted limit; live flag invocation is verified on the next `/stage-runner` run under `## Post-publication validation`).
+- Unit tests mock `ctx.scopedModels` and `ctx.ui.select()` via `chooseStageModels()` rather than launching a live Pi TUI or live Rex server. Preservation of the publication `confirm()` callback is verified structurally (passed unchanged into `supervisePlan`) and exercised live in `## Post-publication validation`.
 
 ## Acceptance Criteria
 ### Requirement: Explicit model/thinking flags for `/stage-runner` and `/stage-runner-resume`
@@ -74,22 +75,22 @@ The system SHALL accept optional `--execute`, `--simplify`, and `--verify` flags
 - WHEN `resolveStageChoice()` validates the flag
 - THEN it throws a clear error without calling `ctx.ui.select()` or starting stages
 
-#### Scenario: Negative — malformed flags fail before Rex or UI pickers
-- GIVEN `/stage-runner plans/demo/plan.md --unknown foo`, duplicate `--execute`, missing flag value, missing `:`, or an extra positional argument
+#### Scenario: Negative — malformed flags, unquoted paths with spaces, or unterminated quotes fail before Rex or UI pickers
+- GIVEN `/stage-runner plans/demo/plan.md --unknown foo`, `/stage-runner /tmp/my plan/plan.md`, `/stage-runner "/tmp/unterminated`, `--execute --simplify x`, duplicate `--execute`, missing `:`, or an extra positional argument
 - WHEN `handlePlanCommand` or `handleResumeCommand` runs
 - THEN it notifies a usage error and returns without calling `checkRex` or `ctx.ui.select()`
 
 ## Execution Plan
-### Task 1: Add `parsePlanCommandArgs()` and `resolveStageChoice()` in `index.ts` and wire `/stage-runner` and `/stage-runner-resume`
-**Delivers:** Exported `parsePlanCommandArgs()` and `resolveStageChoice()` in `index.ts`, wired into `handlePlanCommand`, `handleResumeCommand`, and `runPlanCommand`, with full unit coverage in `_index.test.ts`.
+### Task 1: Add `parsePlanCommandArgs()`, `resolveStageChoice()`, and `chooseStageModels()` in `index.ts` and wire `/stage-runner` and `/stage-runner-resume`
+**Delivers:** Exported `parsePlanCommandArgs()`, `resolveStageChoice()`, and `chooseStageModels()` in `index.ts`, wired into `handlePlanCommand`, `handleResumeCommand`, and `runPlanCommand` with updated usage/description strings, and full unit coverage in `_index.test.ts`.
 **Blocked by:** None
 **Traces to:** Requirement: Explicit model/thinking flags for `/stage-runner` and `/stage-runner-resume`
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_index.test.ts`
 
 - [ ] Install dependencies in `dot_pi/agent/` with `npm ci --ignore-scripts` if `dot_pi/agent/node_modules` is absent.
-- [ ] Add failing unit tests in `_index.test.ts` covering: `parsePlanCommandArgs()` (quoted paths with spaces, flags before/after target, `--flag=value`, unknown/duplicate/missing-value/extra-positional/missing-colon rejections), `resolveStageChoice()` (valid scoped model + supported thinking, unscoped model error, unsupported thinking error, excluded verifier error), and command handler tests verifying invalid flags notify an error before `ctx.ui.select()` and valid `/stage-runner-resume` flags still reject invalid run IDs before model selection.
-- [ ] Implement `parsePlanCommandArgs(arg, usage)` (with quote-aware tokenization) and `resolveStageChoice(ctx, stage, spec, excluded)` in `index.ts`.
-- [ ] Update `runPlanCommand`, `handlePlanCommand`, and `handleResumeCommand` in `index.ts` to accept parsed stage overrides, resolving supplied specs via `resolveStageChoice()` and falling back to `selectModel()` only for omitted stages while keeping `confirm()` unchanged.
+- [ ] Add failing unit tests in `_index.test.ts` covering: `parsePlanCommandArgs()` (quoted paths with spaces, flags before/after target, `--flag=value`, unquoted path with spaces, unterminated quote, `--execute --simplify x` missing value, unknown/duplicate/extra-positional/missing-colon rejections), `chooseStageModels()` (all 3 flags with 0 `select()` calls, partial flags including interactive `execute` pick combined with `--verify` exclusion, `:off`-only model, unscoped model error, unsupported thinking error, excluded verifier error), and command handler tests verifying invalid flags notify an error before `checkRex` / `ctx.ui.select()` and valid `/stage-runner-resume` flags still reject invalid run IDs before model selection.
+- [ ] Implement `parsePlanCommandArgs(arg, usage)` (quote-aware tokenizer rejecting unterminated quotes and `--`-prefixed flag values), `resolveStageChoice(ctx, stage, spec, excluded)`, and `chooseStageModels(ctx, signal, overrides, writers)` in `index.ts`.
+- [ ] Update `runPlanCommand`, `handlePlanCommand`, `handleResumeCommand`, `canStart` usage strings, and command descriptions in `index.ts` to accept parsed stage overrides via `chooseStageModels()`, keeping `confirm()` unchanged.
 - [ ] Run `cd dot_pi/agent && npm test && npm run test:integration && npm run typecheck`; expect all tests and typecheck to pass.
 - [ ] Commit with `feat(stage-runner): support --execute, --simplify, and --verify flags`.
 
@@ -99,7 +100,7 @@ The system SHALL accept optional `--execute`, `--simplify`, and `--verify` flags
 **Traces to:** Requirement: Explicit model/thinking flags for `/stage-runner` and `/stage-runner-resume`
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/README.md`, `dot_pi/agent/AGENTS.md`
 
-- [ ] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` (`Start or cancel a run` and `Resume an interrupted execute run`) and `dot_pi/agent/AGENTS.md` (`Lifecycle`) to document optional `--execute`, `--simplify`, and `--verify` `<provider/model:thinking>` flags and note that publication confirmation still applies. A failing unit test is not practical for prose documentation; validation uses `lifecycle-prompts.test.mjs` and explicit `chezmoi diff`.
+- [ ] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` (`Start or cancel a run` and `Resume an interrupted execute run`) to document optional `--execute`, `--simplify`, and `--verify` `<provider/model>:<thinking>` flags (including `:off` for non-reasoning models, quoting paths with spaces, and that publication confirmation still applies), and add one concise clause in `dot_pi/agent/AGENTS.md` (`Lifecycle`). A failing unit test is not practical for prose documentation; validation uses `lifecycle-prompts.test.mjs` and explicit `chezmoi diff`.
 - [ ] Run `cd dot_pi/agent && npm test` and `chezmoi --source "$(git rev-parse --show-toplevel)" diff ~/.pi/agent/extensions/stage-runner/README.md ~/.pi/agent/AGENTS.md`; expect clean prompt tests and only intended diff lines.
 - [ ] Commit with `docs(stage-runner): document model selection CLI flags`.
 
@@ -116,4 +117,4 @@ The system SHALL accept optional `--execute`, `--simplify`, and `--verify` flags
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
 
 ## Post-publication validation
-- **Live flag-driven `/stage-runner` invocation:** After independent `/verify`, apply targets with `chezmoi --source "$PWD" apply`, restart Pi in Rex, and invoke `/stage-runner <next-plan.md> --execute openai/gpt-6.2-sol:medium --simplify google/gemini-4-neon:medium --verify anthropic/claude-opus-5-5:medium`. Owner: `@maruina`. Trigger: after `/verify` passes and targets are applied. Expected evidence: runner skips all six `ctx.ui.select()` pickers and proceeds directly to `Start stage runner and publish?`. Gates: autonomous orchestration of subsequent plans.
+- **Live flag-driven `/stage-runner` invocation:** After independent `/verify`, apply targets with `chezmoi --source "$PWD" apply`, restart Pi in Rex, and invoke `/stage-runner <next-plan.md> --execute openai/gpt-6.2-sol:medium --simplify google/gemini-4-neon:medium --verify anthropic/claude-opus-5-5:medium`. Owner: `@maruina`. Trigger: after `/verify` passes and targets are applied. Expected evidence: runner skips all six `ctx.ui.select()` pickers and proceeds directly to `Start stage runner and publish?`. Gates: using flag-driven invocation in subsequent runs.

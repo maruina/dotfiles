@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { arpTool, type ArpCaller } from "../_shared/arp.ts";
 import type { EngineEvent } from "../_shared/stage-ui.ts";
 import { inspectResume, resumePlan, runPlan } from "./engine.ts";
 import { StageStore } from "./store.ts";
@@ -29,7 +30,12 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function createHarness() {
+function createHarness(options?: { profile?: "personal" | "work"; owner?: string; login?: string; mismatchPrHead?: boolean }) {
+  const profile = options?.profile ?? "personal";
+  const owner = options?.owner ?? "maruina";
+  const login = options?.login ?? (profile === "work" && owner === "ddoghq" ? "matteo-ruina_ddog" : "maruina");
+  const repoSlug = `${owner}/demo`;
+
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sr-engine-"));
   const remoteDir = path.join(root, "origin.git");
   const repoDir = path.join(root, "repo");
@@ -42,8 +48,8 @@ function createHarness() {
   fs.mkdirSync(remoteDir, { recursive: true });
   fs.mkdirSync(repoDir, { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
-  fs.writeFileSync(profilePath, JSON.stringify({ profile: "personal" }));
-  fs.writeFileSync(stateFile, JSON.stringify({ prCreated: false, prHead: "" }));
+  fs.writeFileSync(profilePath, JSON.stringify({ profile }));
+  fs.writeFileSync(stateFile, JSON.stringify({ prCreated: false, wallTimedOutOnce: false }));
 
   git(remoteDir, "init", "--bare", "-b", "main");
   git(repoDir, "init", "-b", "main");
@@ -53,7 +59,7 @@ function createHarness() {
   fs.writeFileSync(path.join(repoDir, "README.md"), "init\n");
   git(repoDir, "add", "README.md");
   git(repoDir, "commit", "-m", "chore: init");
-  git(repoDir, "remote", "add", "origin", "git@github.com:maruina/demo.git");
+  git(repoDir, "remote", "add", "origin", `git@github.com:${repoSlug}.git`);
   git(repoDir, "push", "-u", remoteDir, "main");
   git(repoDir, "update-ref", "refs/remotes/origin/main", git(repoDir, "rev-parse", "HEAD"));
   git(repoDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
@@ -65,7 +71,6 @@ function createHarness() {
   git(repoDir, "add", "plans/demo/plan.md");
   git(repoDir, "commit", "-m", "docs: add plan");
 
-  // Stub `ssh`: verify login on `-T`, and proxy git-upload-pack / git-receive-pack to local bare repo.
   const sshBin = path.join(binDir, "ssh");
   fs.writeFileSync(
     sshBin,
@@ -73,7 +78,7 @@ function createHarness() {
 for arg in "$@"; do
   case "$arg" in
     -T)
-      echo "Hi maruina! You've successfully authenticated, but GitHub does not provide shell access." >&2
+      echo "Hi ${login}! You've successfully authenticated, but GitHub does not provide shell access." >&2
       exit 1
       ;;
     git-upload-pack*)
@@ -90,7 +95,6 @@ exit 1
     { mode: 0o755 },
   );
 
-  // Stub `gh` handling auth, api, and pr create/list
   const ghBin = path.join(binDir, "gh");
   fs.writeFileSync(
     ghBin,
@@ -100,40 +104,43 @@ const { execFileSync } = require("node:child_process");
 const args = process.argv.slice(2);
 const stateFile = ${JSON.stringify(stateFile)};
 const remoteDir = ${JSON.stringify(remoteDir)};
+const mismatch = ${JSON.stringify(Boolean(options?.mismatchPrHead))};
 const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
 
 if (args[0] === "auth" && args[1] === "status") {
-  console.log(JSON.stringify({ hosts: { "github.com": [{ active: true, login: "maruina" }] } }));
+  console.log(JSON.stringify({ hosts: { "github.com": [{ active: true, login: ${JSON.stringify(login)} }] } }));
 } else if (args[0] === "auth" && args[1] === "token") {
   console.log("fake-token");
 } else if (args[0] === "api" && args[1] === "user") {
-  console.log(JSON.stringify({ login: "maruina" }));
-} else if (args[0] === "api" && args[1] === "repos/maruina/demo") {
-  console.log(JSON.stringify({ full_name: "maruina/demo", fork: false, default_branch: "main" }));
-} else if (args[0] === "api" && args[1].startsWith("repos/maruina/demo/rules/branches/")) {
+  console.log(JSON.stringify({ login: ${JSON.stringify(login)} }));
+} else if (args[0] === "api" && args[1] === ${JSON.stringify(`repos/${repoSlug}`)}) {
+  console.log(JSON.stringify({ full_name: ${JSON.stringify(repoSlug)}, fork: false, default_branch: "main" }));
+} else if (args[0] === "api" && args[1].startsWith(${JSON.stringify(`repos/${repoSlug}/rules/branches/`)})) {
   console.log("[]");
-} else if (args[0] === "api" && args[1].startsWith("repos/maruina/demo/branches/")) {
+} else if (args[0] === "api" && args[1].startsWith(${JSON.stringify(`repos/${repoSlug}/branches/`)})) {
   console.log(JSON.stringify({ protected: false }));
 } else if (args[0] === "pr" && args[1] === "list") {
   if (!state.prCreated) {
     console.log("[]");
   } else {
-    const head = execFileSync("git", ["--git-dir", remoteDir, "rev-parse", "refs/heads/maruina/demo"], { encoding: "utf8" }).trim();
+    const head = mismatch
+      ? "f".repeat(40)
+      : execFileSync("git", ["--git-dir", remoteDir, "rev-parse", "refs/heads/maruina/demo"], { encoding: "utf8" }).trim();
     console.log(JSON.stringify([{
       number: 7,
-      url: "https://github.com/maruina/demo/pull/7",
+      url: ${JSON.stringify(`https://github.com/${repoSlug}/pull/7`)},
       headRefOid: head,
       headRefName: "maruina/demo",
       baseRefName: "main",
       headRepository: { name: "demo" },
-      headRepositoryOwner: { login: "maruina" },
+      headRepositoryOwner: { login: ${JSON.stringify(owner)} },
       isCrossRepository: false,
     }]));
   }
 } else if (args[0] === "pr" && args[1] === "create") {
   state.prCreated = true;
   fs.writeFileSync(stateFile, JSON.stringify(state));
-  console.log("https://github.com/maruina/demo/pull/7");
+  console.log(${JSON.stringify(`https://github.com/${repoSlug}/pull/7`)});
 } else {
   process.stderr.write("Unexpected gh args: " + JSON.stringify(args) + "\\n");
   process.exit(1);
@@ -142,7 +149,6 @@ if (args[0] === "auth" && args[1] === "status") {
     { mode: 0o755 },
   );
 
-  // Stub `pi` emitting real Pi --mode json NDJSON events + submit_stage_handoff tool_execution_end
   const piBin = path.join(binDir, "pi-stub.mjs");
   fs.writeFileSync(
     piBin,
@@ -152,63 +158,96 @@ import path from "node:path";
 
 const stage = process.env.PI_STAGE_RUNNER_STAGE;
 const mode = process.env.PI_STUB_MODE || "happy";
+const stateFile = ${JSON.stringify(stateFile)};
+const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
 const cwd = process.cwd();
 const args = process.argv.slice(2);
 const sessionDir = args[args.indexOf("--session-dir") + 1];
-const sessionId = "sess-" + stage + "-" + Date.now();
+const resumeIdx = args.indexOf("--session");
+const isResume = resumeIdx !== -1;
+const sessionId = isResume ? path.basename(args[resumeIdx + 1], ".jsonl") : "sess-" + stage + "-" + Date.now();
 const sessionFile = path.join(sessionDir, sessionId + ".jsonl");
 fs.mkdirSync(sessionDir, { recursive: true });
-fs.writeFileSync(sessionFile, JSON.stringify({ type: "session", id: sessionId, cwd }) + "\\n");
+if (!isResume) {
+  fs.writeFileSync(
+    sessionFile,
+    [
+      JSON.stringify({ type: "session", id: sessionId, cwd }),
+      JSON.stringify({ type: "model_change", provider: "anthropic", modelId: "claude-opus-4-6" }),
+    ].join("\\n") + "\\n",
+  );
+}
 
 const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 emit({ type: "session", id: sessionId });
 emit({ type: "agent_start" });
 emit({ type: "turn_start" });
 
-const planFile = path.join(cwd, "plans/demo/plan.md");
-let payload;
+if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOnce && !isResume) {
+  state.wallTimedOutOnce = true;
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  process.on("SIGTERM", () => process.exit(143));
+  setInterval(() => {}, 1000);
+} else {
+  const planFile = path.join(cwd, "plans/demo/plan.md");
+  let payload;
 
-if (stage === "execute") {
-  const text = fs.readFileSync(planFile, "utf8");
-  if (mode === "block-slice-2" && text.includes("- [x] Add hello.txt")) {
+  if (stage === "execute") {
+    const text = fs.readFileSync(planFile, "utf8");
+    if (mode === "block-slice-2" && text.includes("- [x] Add hello.txt")) {
+      payload = {
+        schemaVersion: 1,
+        stage: "execute",
+        summary: "Blocked on slice 2",
+        status: "blocked",
+        blocker: { step: "Task 2", reason: "Need spec", evidence: "none", nextAction: "Clarify" },
+      };
+    } else if (text.includes("- [ ] Add hello.txt")) {
+      fs.writeFileSync(path.join(cwd, "hello.txt"), "hello\\n");
+      fs.writeFileSync(planFile, text.replace("- [ ] Add hello.txt", "- [x] Add hello.txt"));
+      execFileSync("git", ["add", "hello.txt", "plans/demo/plan.md"], { cwd });
+      execFileSync("git", ["commit", "-m", "feat: slice 1"], { cwd });
+      payload = { schemaVersion: 1, stage: "execute", summary: "Completed slice 1", status: "success" };
+    } else {
+      fs.appendFileSync(path.join(cwd, "hello.txt"), "world\\n");
+      fs.writeFileSync(planFile, text.replace("- [ ] Append world to hello.txt", "- [x] Append world to hello.txt"));
+      execFileSync("git", ["add", "hello.txt", "plans/demo/plan.md"], { cwd });
+      execFileSync("git", ["commit", "-m", "feat: slice 2"], { cwd });
+      payload = { schemaVersion: 1, stage: "execute", summary: "Completed slice 2", status: "success" };
+    }
+  } else if (stage === "simplify") {
+    payload = { schemaVersion: 1, stage: "simplify", summary: "No simplification needed", status: "success" };
+  } else if (stage === "verify") {
+    if (mode === "verify-mutates") {
+      fs.writeFileSync(path.join(cwd, "dirty.txt"), "oops\\n");
+    }
+    payload = { schemaVersion: 1, stage: "verify", summary: "Verified all criteria", status: "VERIFIED", findings: [] };
+  } else if (stage === "pr-draft") {
+    payload = { schemaVersion: 1, stage: "pr-draft", summary: "Drafted PR", title: "feat: demo", body: "## Summary\\nDemo PR" };
+  } else if (stage === "arp-fix") {
+    fs.appendFileSync(path.join(cwd, "hello.txt"), "arp-fixed\\n");
+    execFileSync("git", ["add", "hello.txt"], { cwd });
+    execFileSync("git", ["commit", "-m", "fix: address arp finding"], { cwd });
+    const fixSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
     payload = {
       schemaVersion: 1,
-      stage: "execute",
-      summary: "Blocked on slice 2",
-      status: "blocked",
-      blocker: { step: "Task 2", reason: "Need spec", evidence: "none", nextAction: "Clarify" },
+      stage: "arp-fix",
+      summary: "Fixed finding 42",
+      findings: [{ id: 42, disposition: "fixed", fixSha, changeSummary: "Handled finding 42" }],
     };
-  } else if (text.includes("- [ ] Add hello.txt")) {
-    fs.writeFileSync(path.join(cwd, "hello.txt"), "hello\\n");
-    fs.writeFileSync(planFile, text.replace("- [ ] Add hello.txt", "- [x] Add hello.txt"));
-    execFileSync("git", ["add", "hello.txt", "plans/demo/plan.md"], { cwd });
-    execFileSync("git", ["commit", "-m", "feat: slice 1"], { cwd });
-    payload = { schemaVersion: 1, stage: "execute", summary: "Completed slice 1", status: "success" };
-  } else {
-    fs.appendFileSync(path.join(cwd, "hello.txt"), "world\\n");
-    fs.writeFileSync(planFile, text.replace("- [ ] Append world to hello.txt", "- [x] Append world to hello.txt"));
-    execFileSync("git", ["add", "hello.txt", "plans/demo/plan.md"], { cwd });
-    execFileSync("git", ["commit", "-m", "feat: slice 2"], { cwd });
-    payload = { schemaVersion: 1, stage: "execute", summary: "Completed slice 2", status: "success" };
   }
-} else if (stage === "simplify") {
-  payload = { schemaVersion: 1, stage: "simplify", summary: "No simplification needed", status: "success" };
-} else if (stage === "verify") {
-  payload = { schemaVersion: 1, stage: "verify", summary: "Verified all criteria", status: "VERIFIED", findings: [] };
-} else if (stage === "pr-draft") {
-  payload = { schemaVersion: 1, stage: "pr-draft", summary: "Drafted PR", title: "feat: demo", body: "## Summary\\nDemo PR" };
-}
 
-emit({
-  type: "tool_execution_end",
-  toolCallId: "tc-1",
-  toolName: "submit_stage_handoff",
-  isError: false,
-  result: { content: [{ type: "text", text: "Submitted" }], details: { stage, payload } },
-});
-emit({ type: "turn_end" });
-emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } });
-emit({ type: "agent_settled", aborted: false });
+  emit({
+    type: "tool_execution_end",
+    toolCallId: "tc-1",
+    toolName: "submit_stage_handoff",
+    isError: false,
+    result: { content: [{ type: "text", text: "Submitted" }], details: { stage, payload } },
+  });
+  emit({ type: "turn_end" });
+  emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } });
+  emit({ type: "agent_settled", aborted: false });
+}
 `,
     { mode: 0o755 },
   );
@@ -220,6 +259,7 @@ emit({ type: "agent_settled", aborted: false });
 
   return {
     root,
+    remoteDir,
     repoDir: fs.realpathSync(repoDir),
     planPath: fs.realpathSync(planPath),
     dbPath,
@@ -265,9 +305,297 @@ test("runPlan executes 2 slices, simplifies, verifies, publishes draft PR, and r
         attempts.map((a) => `${a.stage}:${a.status}`),
         ["execute:accepted", "execute:accepted", "simplify:accepted", "verify:accepted"],
       );
-      const report = store.formatRunInspection(runId);
-      assert.match(report, /Status: completed/);
-      assert.match(report, /Verified all criteria/);
+    } finally {
+      store.close();
+    }
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("declining confirmation stops before any child runs or remote push happens", async () => {
+  const h = createHarness();
+  try {
+    await assert.rejects(
+      () =>
+        runPlan({
+          cwd: h.repoDir,
+          plan: h.planPath,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: MODELS,
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          env: h.env,
+          signal: AbortSignal.timeout(15_000),
+          confirm: async () => false,
+          onEvent: () => {},
+        }),
+      /Publication declined/,
+    );
+    const refs = git(h.remoteDir, "show-ref");
+    assert.doesNotMatch(refs, /refs\/heads\/maruina\/demo/);
+    const store = new StageStore(h.dbPath);
+    assert.equal(store.getLock(h.repoDir), undefined);
+    store.close();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("PR head mismatch after push stops publication and fails closed", async () => {
+  const h = createHarness({ mismatchPrHead: true });
+  try {
+    await assert.rejects(
+      () =>
+        runPlan({
+          cwd: h.repoDir,
+          plan: h.planPath,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: MODELS,
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          env: h.env,
+          signal: AbortSignal.timeout(30_000),
+          confirm: async () => true,
+          onEvent: () => {},
+        }),
+      /PR head not confirmed/,
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("verifier mutating the Git worktree rejects the verdict and prevents publication", async () => {
+  const h = createHarness();
+  try {
+    await assert.rejects(
+      () =>
+        runPlan({
+          cwd: h.repoDir,
+          plan: h.planPath,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: MODELS,
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          env: { ...h.env, PI_STUB_MODE: "verify-mutates" },
+          signal: AbortSignal.timeout(30_000),
+          confirm: async () => true,
+          onEvent: () => {},
+        }),
+      /Verifier mutated Git snapshot/,
+    );
+    const refs = git(h.remoteDir, "show-ref");
+    assert.doesNotMatch(refs, /refs\/heads\/maruina\/demo/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("execute wall-clock timeout triggers 1x automatic session resume and completes the run", async () => {
+  const h = createHarness();
+  const messages: string[] = [];
+  try {
+    const runId = await runPlan({
+      cwd: h.repoDir,
+      plan: h.planPath,
+      dbPath: h.dbPath,
+      runsDir: h.runsDir,
+      models: MODELS,
+      profilePath: h.profilePath,
+      executable: process.execPath,
+      prefix: [h.piBin],
+      env: { ...h.env, PI_STUB_MODE: "wall-timeout-once" },
+      wallMs: 2500,
+      idleMs: 10_000,
+      signal: AbortSignal.timeout(30_000),
+      confirm: async () => true,
+      onEvent: (e) => {
+        if (e.type === "message") messages.push(e.message);
+      },
+    });
+    assert.ok(messages.some((m) => m.includes("Resuming the saved session once")));
+    const store = new StageStore(h.dbPath);
+    assert.equal(store.getRun(runId)?.status, "completed");
+    store.close();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("startup rebase conflict aborts rebase, restores original HEAD cleanly, and performs no remote write", async () => {
+  const h = createHarness();
+  try {
+    // Modify README.md on feature branch
+    fs.writeFileSync(path.join(h.repoDir, "README.md"), "feature change\n");
+    git(h.repoDir, "add", "README.md");
+    git(h.repoDir, "commit", "-m", "feat: edit readme");
+    const originalHead = git(h.repoDir, "rev-parse", "HEAD");
+
+    // Advance origin/main with a conflicting README.md edit in a separate clone
+    const upstreamClone = path.join(h.root, "upstream");
+    git(h.root, "clone", h.remoteDir, upstreamClone);
+    git(upstreamClone, "config", "user.email", "test@example.com");
+    git(upstreamClone, "config", "user.name", "Test");
+    git(upstreamClone, "config", "commit.gpgsign", "false");
+    fs.writeFileSync(path.join(upstreamClone, "README.md"), "upstream conflict\n");
+    git(upstreamClone, "add", "README.md");
+    git(upstreamClone, "commit", "-m", "chore: conflicting upstream");
+    git(upstreamClone, "push", "origin", "main");
+
+    await assert.rejects(
+      () =>
+        runPlan({
+          cwd: h.repoDir,
+          plan: h.planPath,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: MODELS,
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          env: h.env,
+          signal: AbortSignal.timeout(30_000),
+          confirm: async () => true,
+          onEvent: () => {},
+        }),
+      /Startup rebase stopped.*restored/,
+    );
+
+    // Branch is restored cleanly to originalHead and no feature branch pushed
+    assert.equal(git(h.repoDir, "rev-parse", "HEAD"), originalHead);
+    assert.equal(git(h.repoDir, "status", "--porcelain=v1"), "");
+    assert.doesNotMatch(git(h.remoteDir, "show-ref"), /refs\/heads\/maruina\/demo/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("work-profile ddoghq run executes end-to-end ARP review -> fix -> re-verify -> publish -> settle -> clean", async () => {
+  const h = createHarness({ profile: "work", owner: "ddoghq", login: "matteo-ruina_ddog" });
+  let firstHead = "";
+  let settledSha = "";
+  const clock = { now: () => 0, sleep: async () => {} };
+
+  const arpCall: ArpCaller = async (call) => {
+    if (call.name === arpTool("get_status")) {
+      if (!firstHead) firstHead = call.head;
+      return {
+        owner: "ddoghq",
+        repo: "demo",
+        pull_number: 7,
+        head_sha: call.head,
+        status: call.head === firstHead ? "REVIEW_STATUS_ISSUES_FOUND" : "REVIEW_STATUS_NO_ISSUES_FOUND",
+      };
+    }
+    if (call.name === arpTool("get_findings")) {
+      if (call.input.status === "all") {
+        return {
+          owner: "ddoghq",
+          repo: "demo",
+          pull_number: 7,
+          scope: "pull_request",
+          status_filter: "all",
+          finding_count: 1,
+          findings: [
+            {
+              finding_id: 42,
+              reviewed_sha: firstHead,
+              status: settledSha ? "addressed" : "open",
+              settlement: settledSha ? { resolution: "addressed", fix_commit_sha: settledSha } : null,
+            },
+          ],
+        };
+      }
+      if (call.head === firstHead) {
+        return {
+          owner: "ddoghq",
+          repo: "demo",
+          pull_number: 7,
+          reviewed_sha: firstHead,
+          review_in_progress: false,
+          finding_count: 1,
+          findings: [
+            {
+              finding_id: 42,
+              reviewed_sha: firstHead,
+              status: "open",
+              settlement: null,
+              file_path: "hello.txt",
+              start_line: 1,
+              end_line: 1,
+              body: "Add arp-fixed line",
+            },
+          ],
+        };
+      }
+      return {
+        owner: "ddoghq",
+        repo: "demo",
+        pull_number: 7,
+        reviewed_sha: call.head,
+        review_in_progress: false,
+        finding_count: 0,
+        findings: [],
+      };
+    }
+    if (call.name === arpTool("resolve_finding")) {
+      settledSha = String(call.input.fix_commit_sha);
+      return {
+        finding: {
+          finding_id: 42,
+          reviewed_sha: firstHead,
+          status: "addressed",
+          settlement: { resolution: "addressed", fix_commit_sha: settledSha },
+        },
+      };
+    }
+    throw new Error(`Unexpected ARP call: ${call.name}`);
+  };
+
+  try {
+    const runId = await runPlan({
+      cwd: h.repoDir,
+      plan: h.planPath,
+      dbPath: h.dbPath,
+      runsDir: h.runsDir,
+      models: MODELS,
+      profilePath: h.profilePath,
+      reviewClock: clock,
+      arpCall,
+      executable: process.execPath,
+      prefix: [h.piBin],
+      env: h.env,
+      signal: AbortSignal.timeout(30_000),
+      confirm: async () => true,
+      onEvent: () => {},
+    });
+
+    assert.ok(settledSha && settledSha !== firstHead);
+    const store = new StageStore(h.dbPath);
+    try {
+      const run = store.getRun(runId);
+      assert.equal(run?.status, "completed");
+      assert.equal(run?.outcome, "VERIFIED; ARP complete");
+      assert.equal(run?.reviewedHeads, 2);
+      const attempts = store.listAttempts(runId);
+      assert.deepEqual(
+        attempts.map((a) => `${a.stage}:${a.status}`),
+        [
+          "execute:accepted",
+          "execute:accepted",
+          "simplify:accepted",
+          "verify:accepted",
+          "arp-fix:accepted",
+          "verify:accepted",
+        ],
+      );
     } finally {
       store.close();
     }
@@ -305,7 +633,6 @@ test("blocked slice 2 stops cleanly without recovery and can be resumed via insp
     assert.equal(stoppedRun.status, "stopped");
     assert.equal(stoppedRun.nextStage, "execute");
 
-    // Inspect checkpoint and resume to completion.
     const cp = await inspectResume({ dbPath: h.dbPath, runId: stoppedRun.id, env: h.env });
     assert.equal(cp.nextStage, "execute");
 

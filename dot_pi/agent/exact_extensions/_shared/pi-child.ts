@@ -204,14 +204,16 @@ export async function* parseNdjsonStream(source: AsyncIterable<Buffer> | Iterabl
       if (size > 16 * 1024 * 1024) throw new Error("Oversized Pi JSON event");
       chunks.push(slice);
       if (end < 0) break;
-      const parsed: unknown = JSON.parse(decoder.decode(Buffer.concat(chunks, size)));
+      const line = decoder.decode(Buffer.concat(chunks, size));
+      chunks = [];
+      size = 0;
+      start = end + 1;
+      if (!line.trim()) continue;
+      const parsed: unknown = JSON.parse(line);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("Invalid Pi JSON event");
       }
       yield parsed as Record<string, unknown>;
-      chunks = [];
-      size = 0;
-      start = end + 1;
     }
   }
   if (size > 0) throw new Error("Incomplete Pi JSON event");

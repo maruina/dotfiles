@@ -146,15 +146,15 @@ Keep an open question only if it states why it does not block approval, which st
 
 Right-size the remainder:
 
-- **Small:** concise `## Scope` and `## Validation`, suggested paths, ordered tasks, success criteria, documentation impact, and commit message.
-- **Medium / Large/Risky:** add `## Implementation Contract` containing **Components Affected** (`Component | Files | Responsibility | Verification`), **Key Decisions** (decision, rationale, and rejected alternative's benefit), **Implementation Constraints** (ADRs, assumptions, stop conditions, and safety/performance/DX requirements or why inapplicable), **Security and Observability Requirements** (or why none apply), **Failure Modes to Handle**, **Rollout and Rollback** (with owner), and **Test Strategy** (highest deterministic supported interface, seams, system boundaries to mock, and narrow failing command).
+- **Small:** concise `## Scope` and `## Validation`, suggested paths, ordered tasks, success criteria, and documentation impact.
+- **Medium / Large/Risky:** add `## Implementation Contract` containing **Components Affected** (`Component | Files | Responsibility | Verification`), **Key Decisions** (decision, rationale, and rejected alternative's benefit), **Implementation Constraints** (ADRs, assumptions, stop conditions, and safety/performance/DX requirements or why inapplicable), **Security and Observability Requirements** (or why none apply), **Failure Modes to Handle**, **Rollout and Rollback** (with owner), and **Test Strategy** (supported interface, evidence to collect, and mock limitations). Keep binding decisions and observable outcomes in one place; refer to them from tasks rather than repeating them. Leave private helpers, test seams, and file layout to the implementer unless they protect a named constraint.
 
 For integration, reliability, performance, or cost checks, define comparable baseline and candidate workloads where applicable. Specify the exact instance, version, traffic cohort, and observation window in telemetry selectors. Isolate mutable state, queues, background jobs, and downstream effects, not just ports or traffic. Record mock limitations and claims that require real dependencies. If required traffic, telemetry, or isolation is missing, name the gap. Do not infer success from absent errors.
 
 Carry the approved validation limits into the durable plan. Missing required evidence blocks delivery; an accepted gap does not waive a required check. New or widened gaps require user approval.
 
 ### Post-publication validation
-Keep execution and independent `/verify` checks runnable before publication. Put checks that need a published PR, merge, or rollout under `## Post-publication validation`, outside execution tasks. Use plain bullets, not checkboxes: the runner counts unchecked boxes as execution work. Name each check's requirement, procedure, owner, trigger, expected evidence, and what the check gates. These are manual delivery gates; the runner does not enforce them. If a gate must block an automated stage, resolve the ordering conflict before committing; do not defer the gate.
+Keep execution and independent `/verify` checks runnable before publication. Put checks that need a published PR, merge, or rollout under `## Post-publication validation`, outside execution tasks. Use plain bullets, not checkboxes: the runner counts unchecked boxes as execution work. Name each check's requirement, procedure, owner, trigger, expected evidence, and what the check gates. These are manual delivery gates; the runner does not enforce them. For each gate, name the first action it blocks and require evidence before that action. If an automated stage actually depends on the gate, resolve the ordering conflict before committing; do not defer that prerequisite.
 
 ### Slice grouping
 Group tasks under `### Slice N: <title>` headings only when the plan needs more than one shippable slice: Medium or Large/Risky work, or work with deliberately deferred scope. Each heading names the user feedback it delivers. Slice 1 is the smallest user-feedback slice. Small/direct plans keep the concise `## Scope` and `## Validation` shape with one execution unit and no slice headings.
@@ -177,7 +177,7 @@ The system SHALL <normative statement>.
 Every requirement needs a scenario through a supported interface and must map to an implementation task, a post-publication check, or both. Each behavior requirement also needs a negative scenario (no action or output) or a one-line reason why none applies; every behavior task maps back to a requirement. Prefer a focused automated test; tests must cover distinct contracts without multiplying independent dimensions or repeating expensive integration scenarios. If automation is impractical, say why and specify reproducible setup, invocation, expected result, and cleanup. Small plans may inline one or two scenarios under `## Validation`.
 
 ### Task contract
-A fresh agent must be able to use each task with only the repository and plan. Paths and internal mechanisms are suggestions by default. Name the requirement, safety constraint, test seam, or agreed design decision that makes a path or mechanism binding. Acceptance scenarios, testing rules, and verification commands are binding.
+A fresh agent must be able to use each task with only the repository and plan. Specify the outcome, real prerequisites, and reproducible evidence. Paths, internal mechanisms, and sample commands are suggestions unless a named requirement, safety constraint, agreed design decision, or required check makes them binding. An equivalent command must collect the same required evidence.
 
 ```md
 ### Task N: <title>
@@ -188,9 +188,7 @@ A fresh agent must be able to use each task with only the repository and plan. P
 
 - [ ] Add or run the focused failing test when applicable.
 - [ ] Implement the smallest change that passes.
-- [ ] Run `<exact command>`; expect `<observable result>`.
-- [ ] Refactor only after green, then rerun verification.
-- [ ] Commit with `<Conventional Commit message>` when applicable.
+- [ ] Verify `<observable result>` with `<check or command>`.
 ```
 
 Write `**Blocked by:**` with only task references or `None`. Give each reference its own `Task` keyword: `Task 1 and Task 2` or `Task 1, Task 3, Task 4`; a contiguous run may use `Tasks 3-5`. Put notes on a separate line below `**Blocked by:**`, never in parentheses on that line. Every checkbox belongs to a task body.

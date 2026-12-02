@@ -64,7 +64,7 @@ For `plan.md` targets, check that:
 - a changed shared type, schema, configuration key, or public API has every consumer mapped to a task or to evidence that it needs no change
 - tasks are vertical, ordered safely, and independently verifiable
 - each task includes a focused failing test or an explicit reason one is not practical
-- file paths, commands, types, functions, flags, and dependencies exist and match the repository
+- required paths, commands, types, flags, and dependencies match the repository or are supplied by an earlier task; examples are useful starting points, not additional requirements
 - all file paths are repo-relative
 - security, observability, failure modes, rollout, rollback, docs, and `AGENTS.md` coverage are explicit for the plan's risk level
 - safety, performance, and developer-experience decisions are explicit for behavior-bearing work, or the plan explains why they are inapplicable
@@ -73,7 +73,7 @@ For `plan.md` targets, check that:
 - compare the plan to the approved design: a material decision about user-visible behavior, external dependencies, security, data, cost, assumptions, structure, or test limitations needs explicit user approval before implementation and a design update when applicable; routine implementation details do not need renewed approval
 - validation limits match the approved design and brief; gaps state what tests establish, what remains untested, and whether delivery is blocked or the user explicitly accepted the gap; an accepted gap cannot waive a required check
 - `## Skills loaded and used` follows the `## Provenance record` section of the `skill-loader` skill, or explicitly records that none were needed
-- stop conditions, assumptions, and scope boundaries are explicit
+- binding requirements and safety boundaries are explicit; private helpers, test seams, and file layout are not binding without a concrete reason
 - no placeholders, contradictions, duplicated work, or bloated instructions remain
 
 Challenge scope against the smallest user-feedback slice, not only against the design, because the design can itself carry the creep. When scope exceeds that slice, recommend deferral by default.
@@ -96,7 +96,7 @@ Return a concise review:
 2. **Discovery summary** — behavior, patterns, assumptions from `codebase-research`.
 3. **Skills loaded and used** — per `skill-loader`; state when none were needed.
 4. **Executive summary** — 3-5 highest-risk themes.
-5. **Findings** — sorted by severity (Critical / High / Medium / Low), with Evidence (`file:line`), Why it matters, Suggested fix, and Confidence (High / Medium / Low).
+5. **Findings** — sorted by severity (Critical / High / Medium / Low), with Evidence (`file:line`), Why it matters, Suggested fix, and Confidence (High / Medium / Low). For a plan, report all confirmed findings and name the first action each blocks (a numbered slice, pre-publication verification, or a named post-publication gate), or mark it advisory. Do not block the first slice for a finding that affects only a later gate.
 6. **Design challenge** — argue against the current design and propose one better alternative with trade-offs.
 7. **Test gaps** — missing tests or tests overfitting implementation details.
 8. **Open questions** — only questions blocking confidence or recommendations.

@@ -111,6 +111,17 @@ test("prompts wire deterministic helper scripts for each automated operation", (
   assert.match(prompt("learn.md"), /learn-evidence\.mjs/);
 });
 
+test("lifecycle prompts separate slice readiness from post-publication gates", () => {
+  assert.match(prompt("plan.md"), /For each gate, name the first action it blocks and require evidence before that action/);
+  assert.match(prompt("systematic-review.md"), /name the first action each blocks/);
+  const execute = prompt("execute.md");
+  assert.match(execute, /If the current slice cannot run safely as approved or a required pre-publication check depends on publication, merge, or rollout, stop/);
+  assert.match(execute, /If a finding affects only a later slice or a post-publication gate, continue the current slice/);
+  const verify = prompt("verify.md");
+  assert.match(verify, /A missing pre-publication check or prerequisite returns `BLOCKED`/);
+  assert.match(verify, /report it as pending and name the action that must not proceed/);
+});
+
 test("managed writer prompts use one slice writer location and require the handoff tool", () => {
   const execute = prompt("execute.md");
   assert.match(execute, /\*\*Execution writer:\*\* <id>` inside the completed slice/);

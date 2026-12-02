@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -194,6 +195,13 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
 
   if (stage === "execute") {
     const text = fs.readFileSync(planFile, "utf8");
+    if (mode === "execute-no-handoff") {
+      // Exit cleanly without calling submit_stage_handoff so engine enters recovery.
+      emit({ type: "turn_end" });
+      emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Forgot handoff" }] } });
+      emit({ type: "agent_settled", aborted: false });
+      process.exit(0);
+    }
     if (mode === "block-slice-2" && text.includes("- [x] Add hello.txt")) {
       payload = {
         schemaVersion: 1,
@@ -661,6 +669,220 @@ test("blocked slice 2 stops cleanly without recovery and can be resumed via insp
       store2.close();
     }
   } finally {
+    h.cleanup();
+  }
+});
+
+test("resume rejects a verifier matching saved writers, --execute, or --simplify", async () => {
+  const h = createHarness();
+  try {
+    await assert.rejects(
+      () =>
+        runPlan({
+          cwd: h.repoDir,
+          plan: h.planPath,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: MODELS,
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          env: { ...h.env, PI_STUB_MODE: "block-slice-2" },
+          signal: AbortSignal.timeout(30_000),
+          confirm: async () => true,
+          onEvent: () => {},
+        }),
+      /Execute blocked at Task 2/,
+    );
+
+    const store = new StageStore(h.dbPath);
+    const stoppedRun = store.getLatestRun(h.repoDir)!;
+    store.close();
+
+    // Verifier matches saved writer (anthropic/claude-opus-4-6) even if execute/simplify changed
+    await assert.rejects(
+      () =>
+        resumePlan({
+          cwd: h.repoDir,
+          runId: stoppedRun.id,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: {
+            execute: { provider: "openai", id: "gpt-5.4", thinking: "high" },
+            simplify: { provider: "google", id: "gemini-4-neon", thinking: "medium" },
+            verify: MODELS.execute,
+          },
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          env: h.env,
+          signal: AbortSignal.timeout(15_000),
+          confirm: async () => true,
+          onEvent: () => {},
+        }),
+      /Choose an independent verifier who did not write this feature/,
+    );
+
+    // Verifier matches --simplify model
+    await assert.rejects(
+      () =>
+        resumePlan({
+          cwd: h.repoDir,
+          runId: stoppedRun.id,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: {
+            execute: MODELS.execute,
+            simplify: MODELS.simplify,
+            verify: MODELS.simplify,
+          },
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          env: h.env,
+          signal: AbortSignal.timeout(15_000),
+          confirm: async () => true,
+          onEvent: () => {},
+        }),
+      /Choose an independent verifier who did not write this feature/,
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("inspectResume blocks simplify or verify resume when a verdict already exists for currentHead", async () => {
+  const h = createHarness();
+  try {
+    // Complete all plan tasks locally so checkpoint would otherwise be valid for simplify/verify
+    const planText = fs.readFileSync(h.planPath, "utf8").replaceAll("- [ ] ", "- [x] ");
+    fs.writeFileSync(h.planPath, planText);
+    git(h.repoDir, "add", "plans/demo/plan.md");
+    git(h.repoDir, "commit", "-m", "feat: complete tasks");
+    const head = git(h.repoDir, "rev-parse", "HEAD");
+    const baseSha = git(h.repoDir, "rev-parse", "HEAD~1");
+    const planBlob = git(h.repoDir, "rev-parse", `${baseSha}:plans/demo/plan.md`);
+
+    const store = new StageStore(h.dbPath);
+    const runId = "run-1700000000000-11111111-2222-4333-8444-555555555555";
+    store.createRun({
+      id: runId,
+      status: "stopped",
+      phase: "simplify",
+      nextStage: "verify",
+      worktree: h.repoDir,
+      planRel: "plans/demo/plan.md",
+      planBlob,
+      branch: "maruina/demo",
+      baseBranch: "main",
+      baseSha,
+      originalHead: baseSha,
+      currentHead: head,
+      pinnedBase: baseSha,
+      models: MODELS,
+      writers: ["anthropic/claude-opus-4-6"],
+      simplifiedBy: "openai/gpt-5.4",
+      resumedFrom: null,
+    });
+
+    // Without a verdict marker, inspectResume succeeds
+    const cp = await inspectResume({ dbPath: h.dbPath, runId, env: h.env });
+    assert.equal(cp.nextStage, "verify");
+
+    // Recording a verdict for head blocks simplify/verify resume
+    store.recordVerdict(head, runId, "BLOCKED");
+    store.close();
+
+    await assert.rejects(
+      () => inspectResume({ dbPath: h.dbPath, runId, env: h.env }),
+      /already has a verify verdict/,
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("recovery session that used the verifier model is rejected", async () => {
+  const h = createHarness();
+  const sockPath = path.join(h.root, "rex.sock");
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+  const endpoint = `unix://${sockPath}`;
+  const uid = process.getuid?.() ?? 0;
+
+  // Stub Rex: when `split` runs, append a verifier model_change to the resumed session JSONL
+  const rexStub = path.join(h.root, "rex-stub.mjs");
+  fs.writeFileSync(
+    rexStub,
+    `import * as fs from "node:fs";
+const args = process.argv.slice(2);
+const serverIdx = args.indexOf("--server");
+let cmdIdx = serverIdx >= 0 ? serverIdx + 2 : 0;
+while (cmdIdx < args.length && args[cmdIdx].startsWith("-")) cmdIdx++;
+const cmd = args[cmdIdx];
+if (cmd === "whoami") {
+  console.log(JSON.stringify({
+    endpoint: ${JSON.stringify(endpoint)},
+    session_id: "session:s1",
+    block_id: "block:anchor",
+    api_revision: 18,
+    principal: { kind: "peer", transport: "unix", uid: ${uid} },
+  }));
+} else if (cmd === "split") {
+  const sessIdx = args.indexOf("--session");
+  if (sessIdx >= 0 && args[sessIdx + 1]) {
+    fs.appendFileSync(
+      args[sessIdx + 1],
+      JSON.stringify({ type: "model_change", provider: "google", modelId: "gemini-4-neon" }) + "\\n",
+    );
+  }
+  console.log(JSON.stringify({ anchor_id: "block:anchor", block_ids: ["block:rec1"] }));
+} else if (cmd === "block" && args[cmdIdx + 1] === "call" && args.at(-1) === "process") {
+  console.log(JSON.stringify({ child: { pid: 999999 }, foreground: { pid: 999999 }, last_exit: { exit_code: 0 } }));
+} else if (cmd === "block" && args[cmdIdx + 1] === "call" && args.at(-1) === "program_status") {
+  console.log(JSON.stringify({ records: [] }));
+} else if (cmd === "wait") {
+  console.log(JSON.stringify({ exit_code: 0 }));
+} else if (cmd === "block" && args[cmdIdx + 1] === "list") {
+  console.log(JSON.stringify({ blocks: [{ block_id: "block:rec1" }] }));
+} else if (cmd === "block" && args[cmdIdx + 1] === "close") {
+  console.log(JSON.stringify({ ok: true }));
+} else if (cmd === "events") {
+  process.exit(0);
+}
+`,
+    { mode: 0o755 },
+  );
+
+  try {
+    await assert.rejects(
+      () =>
+        runPlan({
+          cwd: h.repoDir,
+          plan: h.planPath,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: MODELS,
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [h.piBin],
+          rexCommand: [process.execPath, rexStub],
+          env: {
+            ...h.env,
+            PI_STUB_MODE: "execute-no-handoff",
+            REX_SERVER: endpoint,
+            REX_SESSION: "session:s1",
+            REX_BLOCK: "block:anchor",
+          },
+          signal: AbortSignal.timeout(30_000),
+          confirm: async () => true,
+          approve: async () => true,
+          onEvent: () => {},
+        }),
+      /Recovery used verifier model/,
+    );
+  } finally {
+    server.close();
     h.cleanup();
   }
 });

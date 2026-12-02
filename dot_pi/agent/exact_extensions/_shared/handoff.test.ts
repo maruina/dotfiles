@@ -90,6 +90,16 @@ test("validateHandoffPayload validates verify, startup-check, pr-draft, and arp-
       ]),
     /Duplicate finding 1/,
   );
+
+  // Oversized payload (> 64 KiB) must be rejected.
+  assert.throws(
+    () =>
+      validateHandoffPayload(
+        { schemaVersion: 1, stage: "execute", summary: "x".repeat(66_000), status: "success" },
+        "execute",
+      ),
+    /Oversized handoff/,
+  );
 });
 
 test("stageRunnerHandoff registers submit_stage_handoff and returns validated details on stdout without writing files", async () => {

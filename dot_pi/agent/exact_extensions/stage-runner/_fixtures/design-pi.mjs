@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 const env = process.env, args = process.argv.slice(2), prompt = args.at(-1), value = flag => args[args.indexOf(flag)+1];
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8' }).trimEnd();
 const rel = 'plans/demo/design.md', plan = 'plans/demo/plan.md';
-const stage = env.PI_DESIGN_STAGE ?? 'design-review';
+const stage = env.PI_DESIGN_STAGE ?? env.PI_STAGE_RUNNER_STAGE ?? 'design-review';
 const id = 'fixture-' + stage;
 if (args.includes('--session')) {
   assert.equal(value('--model'),'reviewer');
@@ -19,7 +19,8 @@ if (args.includes('--session-dir')) {
   const rows = [{type:'session', id, cwd:process.cwd()}, {type:'model_change', provider:'p', modelId:env.FAIL === 'overlap' && stage === 'design-review' ? 'author' : value('--model')}];
   fs.writeFileSync(path.join(value('--session-dir'), id+'.jsonl'),rows.map(r=>JSON.stringify(r)).join('\n')+'\n',{mode:0o600});
 }
-let result, out = env.PI_DESIGN_HANDOFF;
+let result;
+const out = env.PI_DESIGN_HANDOFF ?? env.PI_STAGE_RUNNER_HANDOFF;
 if (env.FAIL === 'switch' && stage === 'design-draft') fs.appendFileSync(path.join(value('--session-dir'), id+'.jsonl'),JSON.stringify({type:'model_change',provider:'p',modelId:'reviewer'})+'\n');
 if (stage !== 'design-review') assert.match(prompt,/Stay in the current worktree and branch/);
 fs.appendFileSync(env.ARGV_LOG, stage+'\n');
@@ -44,7 +45,6 @@ if (stage === 'design-draft') {
     git('add','.');git('commit','-qm','Fix "reference"');
   }
   if (env.FAIL === 'dirty') fs.writeFileSync('unrelated','uncommitted');
-  out = JSON.parse(prompt.match(/to (".*?") with schemaVersion/)[1]);
   console.log(JSON.stringify({type:'session',id:env.FAIL === 'blocker-session' ? 'wrong' : id}));
   result = {status:'clean',reviewedBlob:env.FAIL === 'corrected-stale' ? draftBlob : env.FAIL === 'stale' ? '1'.repeat(40) : git('rev-parse','HEAD:'+rel)};
   if (env.FAIL?.startsWith('blocker')) Object.assign(result,{status:'needs-human',questions:['Which behavior?']});

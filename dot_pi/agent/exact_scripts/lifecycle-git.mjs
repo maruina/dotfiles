@@ -118,6 +118,7 @@ function lintPlan(file) {
       inTask = false;
       const m = /^### Slice (\d+):\s*(.+)$/.exec(line);
       if (!m) errors.push(`line ${lineNumber}: malformed slice heading: ${line}`);
+      else if (Number(m[1]) === 0) errors.push(`line ${lineNumber}: Slice 0 is invalid; slice numbers must be positive`);
       else slices.push({ number: Number(m[1]), title: m[2].trim() });
       continue;
     }
@@ -193,6 +194,8 @@ function nextSlice(root, file) {
   for (const { line } of lines) {
     if (/^## /.test(line)) {
       currentSlice = null;
+    } else if (/^### Slice 0+(?=:|\s*$)/.test(line)) {
+      throw new CliError('invalid_plan', 'Slice 0 is invalid; slice numbers must be positive');
     } else if (/^### Slice (\d+):\s*(.+)$/.test(line)) {
       grouped = true;
       const m = /^### Slice (\d+):\s*(.+)$/.exec(line);

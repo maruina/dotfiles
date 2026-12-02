@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { stageChildExtensions } from "./_child.ts";
+import { publisher } from "./_publish.ts";
+import { runStartupRebase, type StartupRebaseParams } from "./_startup.ts";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { activeSlice, attempt, completedTasks, events, paneArgv, validate, preflight, prepareDraft, prune, runDesign, sliceTaskProgress } from "./_runner.ts";
+import { activeSlice, attempt, completedTasks, events, handoff, paneArgv, validate, preflight, prepareDraft, prune, runDesign, sliceTaskProgress } from "./_runner.ts";
 import { stripOuterJsonFence } from "./_draft.ts";
 import { getProfile } from "../_shared/profile.ts";
 
@@ -14,6 +18,108 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import stageRunner, { phaseDisplay, rexActivity } from "./index.ts";
 import { isRootRecordWorking, parseRecoveryStatusEvent, recovery, sessionInfo } from "./_recovery.ts";
 import { arpTool, createDirectArpCaller, reviewPublished } from "./_arp.ts";
+
+test("stageChildExtensions honors the explicit profile and keeps shared extensions", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stage-profile-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const profilePath = path.join(dir, "profile.json");
+  for (const profile of ["work", "personal"]) {
+    fs.writeFileSync(profilePath, JSON.stringify({ profile }));
+    const files = stageChildExtensions({ HOME: dir, PI_PROFILE: profile === "work" ? "personal" : "work" }, "execute", profilePath);
+    for (const name of ["dd-ai-gateway/index.ts", "pi-client-session-id/index.ts"]) {
+      assert.equal(files.some(file => file.endsWith(name)), profile === "work", name);
+    }
+    for (const name of ["compute-guardrails.ts", "context-kit/index.ts"]) {
+      assert.ok(files.some(file => file.endsWith(name)), name);
+    }
+  }
+});
+
+for (const exitsOnTerm of [true, false]) {
+  test(`startup rebase abort tries SIGTERM first (exits on SIGTERM: ${exitsOnTerm})`, { timeout: 5000 }, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "startup-signal-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const ctrl = new AbortController();
+    const child = Object.assign(new EventEmitter(), { pid: 1_000_000 });
+    const calls: string[] = [];
+    t.mock.method(process, "kill", (pid: number, signal: string) => {
+      assert.equal(pid, -child.pid);
+      calls.push(signal);
+      if (signal === "SIGKILL" || exitsOnTerm) queueMicrotask(() => child.emit("close", null));
+      return true;
+    });
+    const pub = publisher(dir, undefined, { PI_PROFILE: "personal" }, ctrl.signal);
+    const params: StartupRebaseParams = {
+      o: {} as StartupRebaseParams["o"], cwd: dir, env: {}, dir,
+      branch: "feature", rel: "plan.md", blob: "blob", originalHead: "original", pinnedBase: "base", remoteHead: "absent",
+      target: {} as StartupRebaseParams["target"], publication: pub, signal: ctrl.signal,
+      clean: () => {}, ancestor: () => assert.fail("Unexpected ancestor check"), onStartupPhase: () => {},
+      message: () => {}, markUncertain: () => assert.fail("Unexpected uncertain state"),
+      git: (...args) => {
+        if (args.includes("--git-path")) return `.git/fixture-${args.at(-1)}`;
+        if (args.includes("--abort")) calls.push("rebase --abort");
+        return "original";
+      },
+      spawnRebase: () => {
+        queueMicrotask(() => ctrl.abort());
+        return child as unknown as ChildProcess;
+      },
+      rebaseTermGraceMs: 5,
+    };
+    await assert.rejects(runStartupRebase(params), /stopped.*restored original.*no remote write/);
+    assert.deepEqual(calls, exitsOnTerm ? ["SIGTERM", "rebase --abort"] : ["SIGTERM", "SIGKILL", "rebase --abort"]);
+  });
+}
+
+for (const failing of ["git", "gh"]) {
+  test(`publisher inspect does not expose failing ${failing} output`, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publish-output-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const script = (bin: string, source: string) => fs.writeFileSync(path.join(dir, bin), `#!${process.execPath}\n${source}`, { mode: 0o700 });
+    const failure = 'console.log("synthetic-stdout-token"); console.error("synthetic-stderr-token"); process.exit(1);';
+    script("git", failing === "git" ? failure : 'console.log(process.argv[2] === "remote" ? "git@github.com:maruina/demo.git" : "feature");');
+    script("gh", failure);
+    const env = { ...process.env, PATH: dir, PI_PROFILE: "personal", GH_TOKEN: "synthetic-gh-token", GITHUB_TOKEN: "synthetic-github-token" };
+    await assert.rejects(publisher(dir, undefined, env, AbortSignal.timeout(5000)).inspect(), {
+      message: failing === "git" ? "git remote failed" : "gh auth failed",
+    });
+  });
+}
+
+test("lock release failure stops a successful run without masking a failed run", async () => {
+  const { finalizeRun } = await import("./_lock.ts");
+  const lock = "/private/run-root/lock-test";
+  const releaseError = Error("permission denied");
+  const release = () => { throw releaseError; };
+  assert.throws(() => finalizeRun(release, lock), error => error === releaseError);
+
+  const primary = Error("Verifier blocked; evidence /private/run-root/run-test");
+  finalizeRun(release, lock, primary);
+  assert.equal(primary.message,
+    `Verifier blocked; evidence /private/run-root/run-test; failed to release lock ${lock}: Error: permission denied`);
+});
+
+test("stage-runner modules have no import cycles", () => {
+  const dir = import.meta.dirname;
+  const graph = new Map<string, string[]>();
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
+    const source = fs.readFileSync(path.join(dir, file), "utf8");
+    // deliberate: Match local specifiers in this directory's import style. Use a TypeScript parser if that style expands.
+    const references = /(?:^\s*import\s+|\bfrom\s+|\bimport\s*\(\s*)["']\.\/([^"']+\.ts)["']/gm;
+    graph.set(file, [...source.matchAll(references)].map((match) => match[1]));
+  }
+  const visited = new Set<string>();
+  const stack = new Set<string>();
+  const visit = (file: string) => {
+    assert.ok(!stack.has(file), `Import cycle: ${[...stack, file].join(" -> ")}`);
+    if (visited.has(file)) return;
+    stack.add(file);
+    for (const dependency of graph.get(file) ?? []) visit(dependency);
+    stack.delete(file);
+    visited.add(file);
+  };
+  for (const file of graph.keys()) visit(file);
+});
 
 test("ARP review accepts an optional PR URL and bounded head limit", async () => {
   const { parseArpReviewArgs } = await import("./_arp-review.ts");
@@ -61,6 +167,46 @@ test("ARP fix acceptance checks anchors and the candidate commit range", async (
   assert.throws(() => acceptFixes({ git, prev, candidate: prev, fixes: [fix] }), /did not advance HEAD/);
   assert.throws(() => acceptFixes({ git, prev, candidate, fixes: [{ ...fix, fixSha: reviewedSha }] }), /outside the fix range/);
   acceptFixes({ git, prev, candidate, fixes: [fix] });
+});
+
+test("ARP fix without a commit reports every operator reason outside the primary error cap", async (t) => {
+  const { ArpOperatorError, runArpFixIteration } = await import("./_arp.ts");
+  const { acquireRun, privateFile } = await import("./_lock.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "arp-operator-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { dir, release, failure } = acquireRun({ cwd: import.meta.dirname, root, signal: new AbortController().signal });
+  t.after(release);
+  const prev = "a".repeat(40);
+  const findings = [42, 43].map(id => ({ id, reviewedSha: prev, filePath: "code.txt", startLine: 1, endLine: 1, body: "Finding" }));
+  const handoffPath = path.join(dir, "handoff.json");
+  privateFile(handoffPath, JSON.stringify({ schemaVersion: 1, stage: "arp-fix", summary: "Blocked",
+    findings: [
+      { id: 42, disposition: "needs-operator", reason: "first\u001b" + "a".repeat(600) },
+      { id: 43, disposition: "needs-operator", reason: "second\nreason" },
+    ],
+  }));
+  let planChecked = false;
+  assert.throws(() => runArpFixIteration({ git: () => assert.fail("HEAD did not change"), prev, candidate: prev,
+    handoffPath, findings, checkPlan: () => { planChecked = true; } }), error => {
+    assert.ok(error instanceof ArpOperatorError);
+    const { message } = failure(error, error.detail);
+    assert.ok(planChecked);
+    assert.match(message, /#42: first\?a{494}; #43: second\?reason; evidence /);
+    assert.ok(message.indexOf("#43") > 500);
+    return true;
+  });
+});
+
+test("ARP fix rejects a divergent candidate before the plan and handoff checks", async () => {
+  const { runArpFixIteration } = await import("./_arp.ts");
+  const prev = "a".repeat(40), candidate = "b".repeat(40);
+  const divergent = Error("candidate is not a descendant");
+  const git = (...args: string[]) => {
+    assert.deepEqual(args, ["merge-base", "--is-ancestor", prev, candidate]);
+    throw divergent;
+  };
+  assert.throws(() => runArpFixIteration({ git, prev, candidate, handoffPath: "/missing.json", findings: [],
+    checkPlan: () => assert.fail("Plan checked before ancestry") }), error => error === divergent);
 });
 
 test("ARP review prompt gives the child adjudication rules and limits finding input", async () => {
@@ -562,6 +708,17 @@ test("reject nested runs, dependent verifier, and already-started plans", () => 
   }
 });
 
+test("preflight rejects publication checkboxes and Slice 0 but accepts a minimal positive slice", () => {
+  const ids = ["writer", "writer", "verifier"];
+  const plan = "### Slice 1\n- [ ] work\n";
+  assert.throws(
+    () => preflight(plan + "## Post-publication validation\n- [ ] live check\n", ids, false),
+    /Post-publication validation must use plain bullets/,
+  );
+  assert.throws(() => preflight("### Slice 0: Setup\n- [ ] work\n", ids, false), /Slice 0/);
+  assert.doesNotThrow(() => preflight(plan + "## Post-publication validation\n```md\n- [ ] example\n```\n", ids, false));
+});
+
 test("preflight ignores checkboxes and ledger markers inside fenced code blocks", () => {
   const plan = [
     "### Slice 1: Example",
@@ -649,6 +806,17 @@ console.log(JSON.stringify({ type: "agent_settled", aborted: false }));
   assert.deepEqual(JSON.parse(verificationText), { status: "VERIFIED", summary: "ok" });
 });
 
+test("execute handoff requires exact 0600 permissions", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-handoff-mode-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "handoff.json");
+  const payload = { schemaVersion: 1, stage: "execute", summary: "Done", status: "success" };
+  fs.writeFileSync(file, JSON.stringify(payload), { mode: 0o600 });
+  assert.deepEqual(handoff(file, "execute"), payload);
+  fs.chmodSync(file, 0o700);
+  assert.throws(() => handoff(file, "execute"), /Expected 0600 handoff/);
+});
+
 test("prepareDraft stops with DraftError when the drafting child reports blocked", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage-runner-draft-blocked-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -656,6 +824,7 @@ test("prepareDraft stops with DraftError when the drafting child reports blocked
 
   for (const [label, replyObj, expected] of [
     ["structured blocked reason", { blocked: "Could not read diff.patch\nline too long" }, /drafting blocked: Could not read diff\.patch line too long/],
+    ["oversized UTF-8 reason", { blocked: "界" + "😀".repeat(150) }, new RegExp("^Error: drafting blocked: 界" + "😀".repeat(126) + "\\.\\.\\.$")],
     ["blank blocked reason fails closed", { blocked: "   " }, /invalid or oversized title or body/],
     ["mixed blocked and title fails closed", { blocked: "nope", title: "T" }, /invalid or oversized title or body/],
   ] as const) {

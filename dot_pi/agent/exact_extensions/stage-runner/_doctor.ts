@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import path from "node:path";
 import { promisify } from "node:util";
 import { qualifiedId } from "../_shared/model.ts";
 import { getProfile } from "../_shared/profile.ts";
+import { fetchDdtoolToken } from "./_arp.ts";
+import { workExtensions } from "./_child.ts";
+import { isDefaultBranch } from "./_git.ts";
+import { lockPath, sanitizeControlChars } from "./_lock.ts";
 import { publisher } from "./_publish.ts";
 
 const exec = promisify(execFile);
@@ -32,6 +34,7 @@ export type DoctorInput = {
   profilePath?: string;
   signal?: AbortSignal;
   checkRex: () => Promise<void>;
+  checkArpToken?: (signal: AbortSignal) => Promise<void>;
   execCommand?: (bin: string, args: string[], cwd: string, signal?: AbortSignal) => Promise<string>;
   inspectTarget?: (cwd: string, profilePath: string | undefined, env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<PublishedTargetSummary>;
   exists?: (filePath: string) => boolean;
@@ -39,8 +42,7 @@ export type DoctorInput = {
 };
 
 function sanitize(value: unknown): string {
-  return String(value instanceof Error ? value.message : value)
-    .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+  return sanitizeControlChars(String(value instanceof Error ? value.message : value))
     .trim()
     .slice(0, 240);
 }
@@ -80,6 +82,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   const signal = input.signal ?? AbortSignal.timeout(30000);
   const runCmd = input.execCommand ?? defaultExec;
   const inspectTarget = input.inspectTarget ?? defaultInspectTarget;
+  const checkArpToken = input.checkArpToken ?? (async (sig) => { await fetchDdtoolToken(env, sig); });
   const exists = input.exists ?? fs.existsSync;
   const realpath = input.realpath ?? fs.realpathSync;
 
@@ -123,6 +126,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   // 4. Git worktree state
   let topLevel: string | undefined;
   let branch: string | undefined;
+  let defaultBranch: string | undefined;
   try {
     topLevel = await runCmd("git", ["rev-parse", "--show-toplevel"], input.cwd, signal);
     try {
@@ -130,35 +134,46 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     } catch {
       branch = undefined;
     }
+    try {
+      defaultBranch = (await runCmd("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], topLevel, signal)).replace(/^origin\//, "");
+    } catch {
+      if ((await runCmd("git", ["remote"], topLevel, signal)).split("\n").includes("origin"))
+        throw Error("Cannot establish origin default branch");
+      defaultBranch = "";
+    }
     const status = await runCmd("git", ["status", "--porcelain=v1", "--untracked-files=all"], topLevel, signal);
     const dirty = status.length > 0;
-    const onDefault = branch === "main" || branch === "master";
+    const onDefault = branch !== undefined && isDefaultBranch(branch, defaultBranch);
     if (!branch) {
       checks.push({ name: "Worktree", status: "warn", detail: `Detached HEAD in ${topLevel}${dirty ? " (dirty)" : ""}` });
     } else if (dirty) {
       checks.push({ name: "Worktree", status: "warn", detail: `Branch ${branch} has uncommitted changes` });
     } else if (onDefault) {
-      checks.push({ name: "Worktree", status: "warn", detail: `Clean checkout on ${branch} (/stage-runner requires a feature branch; /stage-runner-design can create one)` });
+      checks.push({ name: "Worktree", status: "warn", detail: `Clean checkout on default branch ${branch} (/stage-runner requires a feature branch; /stage-runner-design can create one)` });
     } else {
       checks.push({ name: "Worktree", status: "pass", detail: `Clean feature branch ${branch}` });
     }
   } catch (error) {
-    checks.push({ name: "Worktree", status: "fail", detail: `Not a Git worktree: ${sanitize(error)}` });
+    checks.push({ name: "Worktree", status: "fail", detail: topLevel ? sanitize(error) : `Not a Git worktree: ${sanitize(error)}` });
   }
 
   // 5. Worktree lock
   if (topLevel) {
-    let canonical = topLevel;
     try {
-      canonical = realpath(topLevel);
-    } catch {
-      // Fall back to the reported top-level path when realpath is unavailable.
-    }
-    const lockPath = path.join(input.root, "lock-" + createHash("sha256").update(canonical).digest("hex"));
-    if (exists(lockPath)) {
-      checks.push({ name: "Worktree lock", status: "fail", detail: `Lock file present: ${lockPath}` });
-    } else {
-      checks.push({ name: "Worktree lock", status: "pass", detail: "No active or retained lock" });
+      let root: string | undefined;
+      try {
+        root = realpath(input.root);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      const lock = root === undefined ? undefined : lockPath(root, realpath(topLevel));
+      if (lock && exists(lock)) {
+        checks.push({ name: "Worktree lock", status: "fail", detail: `Lock file present: ${lock}` });
+      } else {
+        checks.push({ name: "Worktree lock", status: "pass", detail: "No active or retained lock" });
+      }
+    } catch (error) {
+      checks.push({ name: "Worktree lock", status: "fail", detail: sanitize(error) });
     }
   }
 
@@ -203,8 +218,15 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     return { ok: checks.every((c) => c.status !== "fail"), checks };
   }
 
-  if (topLevel) {
-    if (!branch || branch === "main" || branch === "master") {
+  if (profile === "work") {
+    const missing = workExtensions(env, false).filter(file => !exists(file));
+    checks.push(missing.length
+      ? { name: "Work extensions", status: "fail", detail: `Missing: ${missing.join(", ")}` }
+      : { name: "Work extensions", status: "pass", detail: "dd-ai-gateway and pi-client-session-id are installed" });
+  }
+
+  if (topLevel && defaultBranch !== undefined) {
+    if (!branch || isDefaultBranch(branch, defaultBranch)) {
       checks.push({
         name: "GitHub target",
         status: "warn",
@@ -220,6 +242,14 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
           status: "pass",
           detail: `${target.profile} profile · ${target.repo} (${target.login}) · ${prText} · ${arpText}`,
         });
+        if (target.review) {
+          try {
+            await checkArpToken(signal);
+            checks.push({ name: "ARP auth", status: "pass", detail: "ddtool issued an ARP token" });
+          } catch {
+            checks.push({ name: "ARP auth", status: "fail", detail: "ARP token check failed. Check `ddtool auth login`." });
+          }
+        }
       } catch (error) {
         checks.push({
           name: "GitHub target",

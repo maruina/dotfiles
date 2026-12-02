@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import test from "node:test";
+import { workExtensions } from "./_child.ts";
 import { formatDoctorReport, runDoctor, type DoctorInput } from "./_doctor.ts";
 
 function baseInput(overrides: Partial<DoctorInput> = {}): DoctorInput {
@@ -18,7 +19,8 @@ function baseInput(overrides: Partial<DoctorInput> = {}): DoctorInput {
     checkRex: async () => {},
     execCommand: async (bin, args) => {
       if (bin === "git" && args[0] === "rev-parse") return cwd;
-      if (bin === "git" && args[0] === "symbolic-ref") return "maruina/feat";
+      if (bin === "git" && args[2] === "refs/remotes/origin/HEAD") return "origin/main";
+      if (bin === "git" && args[2] === "HEAD") return "maruina/feat";
       if (bin === "git" && args[0] === "status") return "";
       if (bin === "git" && args[0] === "config" && args[2] === "commit.gpgsign") return "true";
       if (bin === "git" && args[0] === "config" && args[2] === "gpg.format") return "ssh";
@@ -33,7 +35,8 @@ function baseInput(overrides: Partial<DoctorInput> = {}): DoctorInput {
       pr: null,
       review: true,
     }),
-    exists: () => false,
+    checkArpToken: async () => {},
+    exists: (file) => workExtensions({ ...process.env }).includes(file),
     realpath: (p) => p,
     ...overrides,
   };
@@ -62,7 +65,8 @@ test("runDoctor reports failures for Rex error, single model, retained lock, and
       exists: (filePath) => filePath === expectedLock,
       execCommand: async (bin, args) => {
         if (bin === "git" && args[0] === "rev-parse") return cwd;
-        if (bin === "git" && args[0] === "symbolic-ref") return "maruina/feat";
+        if (bin === "git" && args[2] === "refs/remotes/origin/HEAD") return "origin/main";
+        if (bin === "git" && args[2] === "HEAD") return "maruina/feat";
         if (bin === "git" && args[0] === "status") return " M file.ts";
         if (bin === "git" && args[0] === "config" && args[2] === "commit.gpgsign") return "true";
         if (bin === "git" && args[0] === "config" && args[2] === "gpg.format") return "ssh";
@@ -91,7 +95,8 @@ test("runDoctor warns on same-vendor scoped models and default branch without fa
       ],
       execCommand: async (bin, args) => {
         if (bin === "git" && args[0] === "rev-parse") return "/repo/worktree";
-        if (bin === "git" && args[0] === "symbolic-ref") return "main";
+        if (bin === "git" && args[2] === "refs/remotes/origin/HEAD") return "origin/main";
+        if (bin === "git" && args[2] === "HEAD") return "main";
         if (bin === "git" && args[0] === "status") return "";
         if (bin === "git" && args[0] === "config" && args[2] === "commit.gpgsign") return "false";
         throw Error("unexpected");
@@ -105,3 +110,57 @@ test("runDoctor warns on same-vendor scoped models and default branch without fa
   assert.equal(byName.get("Worktree")?.status, "warn");
   assert.equal(byName.get("GitHub target")?.status, "warn");
 });
+
+for (const originHead of ["origin/trunk", undefined]) {
+  test(`runDoctor checks origin default branch (${originHead ?? "missing"})`, async () => {
+    const input = baseInput({ inspectTarget: async () => assert.fail("Must not inspect this target") });
+    const report = await runDoctor({ ...input, execCommand: async (bin, args, cwd, signal) => {
+      if (args[0] === "remote") return "origin";
+      if (args[2] === "HEAD") return "trunk";
+      if (args[2] === "refs/remotes/origin/HEAD") {
+        if (originHead) return originHead;
+        throw Error("not a symbolic ref");
+      }
+      return input.execCommand!(bin, args, cwd, signal);
+    } });
+    assert.equal(report.ok, Boolean(originHead));
+    assert.equal(report.checks.find(c => c.name === "Worktree")?.status, originHead ? "warn" : "fail");
+    if (originHead) assert.equal(report.checks.find(c => c.name === "GitHub target")?.status, "warn");
+    else assert.match(formatDoctorReport(report), /Cannot establish origin default branch/);
+  });
+}
+
+for (const missing of [false, true]) {
+  test(`runDoctor checks the canonical lock root (missing: ${missing})`, async () => {
+    const input = baseInput();
+    const canonicalWorktree = "/canonical/worktree";
+    const lock = path.join("/canonical/runs", "lock-" + createHash("sha256").update(canonicalWorktree).digest("hex"));
+    const report = await runDoctor({ ...input,
+      realpath: (file) => {
+        if (file === input.cwd) return canonicalWorktree;
+        assert.equal(file, input.root);
+        if (missing) throw Object.assign(Error("absent"), { code: "ENOENT" });
+        return "/canonical/runs";
+      },
+      exists: (file) => file === lock || input.exists!(file),
+    });
+    assert.equal(report.checks.find(c => c.name === "Worktree lock")?.status, missing ? "pass" : "fail");
+    assert.equal(report.ok, missing);
+  });
+}
+
+test("runDoctor reports ARP auth failure without credential text", async () => {
+  const report = await runDoctor(baseInput({ checkArpToken: async () => { throw Error("synthetic-private-token"); } }));
+  assert.equal(report.ok, false);
+  assert.equal(report.checks.find(c => c.name === "ARP auth")?.status, "fail");
+  assert.doesNotMatch(formatDoctorReport(report), /synthetic-private-token/);
+});
+
+for (const missing of workExtensions(process.env)) {
+  test(`runDoctor reports missing work extension ${missing}`, async () => {
+    const input = baseInput();
+    const report = await runDoctor({ ...input, exists: (file) => file !== missing && input.exists!(file) });
+    assert.equal(report.ok, false);
+    assert.ok(report.checks.some(c => c.status === "fail" && c.detail.includes(missing)));
+  });
+}

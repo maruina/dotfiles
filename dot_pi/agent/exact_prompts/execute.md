@@ -8,7 +8,7 @@ Execution input:
 > $ARGUMENTS
 
 ## Stage runner
-For a `/stage-runner` attempt, submit the private JSON handoff outside Git via `submit_stage_handoff` (or supplied path/schema). Do not push, publish, apply, or create a PR. Skip `resolve-worktree`, `feature-worktree`, and manual baseline/blob shell checks because `stage-runner` locks the canonical worktree and enforces those invariants deterministically; use the pinned plan for requirements and current plan as ledger. Treat every stop-and-ask rule below as a `blocked` handoff (`blocker`: `step`, `reason`, `evidence`, `nextAction`), never prose-only. Commit each completed slice with a Conventional Commit and leave a clean tree.
+For a `/stage-runner` attempt, submit the private JSON handoff outside Git via `submit_stage_handoff`. Do not push, publish, apply, or create a PR. Skip `resolve-worktree`, `feature-worktree`, and manual baseline/blob shell checks because `stage-runner` locks the canonical worktree and enforces those invariants deterministically; use the pinned plan for requirements and current plan as ledger. Treat every stop-and-ask rule below as a `blocked` handoff (`blocker`: `step`, `reason`, `evidence`, `nextAction`), never prose-only. Commit each completed slice with a Conventional Commit and leave a clean tree.
 
 Execute a committed implementation plan. For trivial low-risk work, `/execute` may also execute directly from a bare prompt after complexity triage.
 
@@ -61,7 +61,7 @@ For a plan with `### Slice N` headings, run `node "${PI_CODING_AGENT_DIR:-$HOME/
 7. For plan-based execution, verify the worktree starts with committed `plans/<ticket-or-feature>/plan.md` (and sibling `design.md` when expected). If lifecycle docs are uncommitted or untracked, recover only when the sole uncommitted changes are expected lifecycle artifacts under `plans/<ticket-or-feature>/`, committing `design.md` first and `plan.md` second.
 8. Stop and ask if any uncommitted changes remain after recovery, or if concerns, blockers, or ambiguities remain beyond the choices permitted under `## Posture`.
 9. **Execute —** Execute tasks in order (the first slice with incomplete tasks for a grouped plan, or the single approved change for bare-prompt trivial work).
-10. For each task, update plan checkboxes as work progresses, run the specified verification, and mark steps complete only after verification passes. For plan-based work, maintain an `### Execution` subsection under `## Skills loaded and used`, preserving the planning record. Record the provider-qualified writer ID for each completed slice (or ungrouped execution) in the ledger before committing. For bare prompts, track progress and skill provenance in chat.
+10. For each task, update plan checkboxes as work progresses, run the specified verification, and mark steps complete only after verification passes. For plan-based work, maintain an `### Execution` subsection under `## Skills loaded and used`, preserving the planning record. Record `**Execution writer:** <id>` inside the completed slice before committing. For an ungrouped plan, record the writer ID in the execution plan. Keep the skill provenance subsection separate from the writer record. For bare prompts, track progress and skill provenance in chat.
 11. Complete the plan's documentation and future-agent guidance task, including every required `AGENTS.md` inspection (or decide whether docs are unnecessary for trivial bare prompts).
 12. **Prepare verification handoff —** Read changed code as a maintainer without the design or plan. Prefer clear names and structure. If an invariant, order, or fallback needs context, add a short comment next to the decision. Explain what would go wrong without it; do not restate the code.
     Run the final implementation-evidence commands, inspect `git status`, and confirm plan fidelity (every task in the current execution unit is complete, requirements and operational checks match the plan's risk level, no unapproved scope added, and deviations documented in the plan ledger).
@@ -104,6 +104,7 @@ Stop and ask when the plan has gaps, conflicts with repository guidance or a loa
 Use the plan file as the progress ledger:
 
 - update checkboxes for completed work
+- Never commit a plan with an `**In progress**` marker. Remove it before committing a completed slice.
 - add short notes for deviations, failed verifications, equivalent commands, and refactors made after green
 - maintain `### Execution` under `## Skills loaded and used` as stage metadata; this ledger update is not a plan scope change
 - do not rewrite the committed plan unless the user approves a plan change

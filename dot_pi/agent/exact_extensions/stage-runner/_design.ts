@@ -7,11 +7,12 @@ const execFileAsync = promisify(execFile);
 
 import { createGitRunner, resolveOriginDefaultBranch, type GitRunner } from "./_git.ts";
 import { recovery, sessionInfo } from "./_recovery.ts";
-import { attempt, decode, handoff, id, paneArgv, privateFile, privatizeSessions, prune, type Choice, type Options } from "./_runner.ts";
+import { attempt, handoff, id, paneArgv, privatizeSessions, type Choice, type Options } from "./_child.ts";
+import { decode, privateFile, prune } from "./_lock.ts";
 
 export type DesignOptions = Pick<
   Options,
-  "cwd" | "root" | "env" | "signal" | "notify" | "prefix" | "rexCommand" | "executable" | "idleMs" | "wallMs"
+  "cwd" | "root" | "env" | "signal" | "notify" | "prefix" | "rexCommand" | "executable" | "idleMs" | "wallMs" | "profilePath"
 > & {
   brief: string;
   author: Choice;
@@ -363,9 +364,7 @@ export async function designStages(
       [
         ...args,
         prompt +
-          " Stay in the current worktree and branch. Submit the handoff with submit_stage_handoff (or write a 0600 UTF-8 JSON handoff <=64 KiB to PI_DESIGN_HANDOFF with schemaVersion:1, stage:" +
-          stage +
-          ", nonblank summary and the required revision fields).",
+          " Stay in the current worktree and branch. Call submit_stage_handoff with a nonblank summary and the required revision fields.",
       ],
       { PI_DESIGN_HANDOFF: out, PI_DESIGN_STAGE: stage, ...input },
     );
@@ -413,9 +412,7 @@ export async function designStages(
     r,
     "/systematic-review " +
       rel +
-      " Managed design review. Commit only unambiguous reference, wording or terminology fixes in the design. Recheck the corrected text. Escalate decisions about scope, behavior, cost, dependencies, authorization or validation. Never approve. Submit the handoff with submit_stage_handoff (or write private 0600 UTF-8 JSON <=64 KiB to " +
-      JSON.stringify(out) +
-      " with schemaVersion:1, stage:design-review, summary, reviewedBlob and status clean or needs-human (with questions)).",
+      " Managed design review. Commit only unambiguous reference, wording or terminology fixes in the design. Recheck the corrected text. Escalate decisions about scope, behavior, cost, dependencies, authorization or validation. Never approve. Call submit_stage_handoff with a nonblank summary, reviewedBlob, and status clean or needs-human (with questions).",
     signal,
     undefined,
     out,

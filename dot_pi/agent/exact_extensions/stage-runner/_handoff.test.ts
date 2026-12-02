@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import stageRunnerHandoff, { validateHandoffPayload } from "./_handoff.ts";
+import { handoff } from "./_runner.ts";
 
 function loadTool(env: Record<string, string | undefined>) {
   const saved = {
@@ -57,6 +58,9 @@ test("submit_stage_handoff validates schema and writes a 0600 JSON file", async 
       status: "VERIFIED",
       findings: [],
     });
+    const execute = loadTool({ PI_STAGE_RUNNER_HANDOFF: out, PI_STAGE_RUNNER_STAGE: "execute" });
+    await execute.execute("3", { summary: "Done", status: "success" });
+    assert.deepEqual(handoff(out, "execute"), { schemaVersion: 1, stage: "execute", summary: "Done", status: "success" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -79,6 +83,40 @@ test("submit_stage_handoff registers for design-draft and design-plan env vars",
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("submit_stage_handoff exposes only the flat fields for its stage", () => {
+  for (const [stage, fields] of Object.entries({
+    execute: "summary status blocker",
+    simplify: "summary status blocker",
+    verify: "summary status findings",
+    "startup-check": "summary status head planBlob reason",
+    "arp-fix": "summary findings",
+    "pr-draft": "summary title body blocked",
+    "design-draft": "summary designPath draftCommit",
+    "design-review": "summary status reviewedBlob questions",
+    "design-plan": "summary planPath planCommit",
+  })) {
+    const { parameters } = loadTool({ PI_STAGE_RUNNER_HANDOFF: "/tmp/unused.json", PI_STAGE_RUNNER_STAGE: stage });
+    assert.equal(parameters.type, "object");
+    assert.deepEqual(Object.keys(parameters.properties).sort(), fields.split(" ").sort(), stage);
+    assert.doesNotMatch(JSON.stringify(parameters), /"anyOf"/);
+  }
+});
+
+test("submit_stage_handoff rejects invalid fix evidence before writing", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "sr-fix-handoff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, "handoff.json");
+  const tool = loadTool({ PI_STAGE_RUNNER_HANDOFF: out, PI_STAGE_RUNNER_STAGE: "arp-fix" });
+  const fixed = { id: 1, disposition: "fixed", fixSha: "a".repeat(40), changeSummary: "ok" };
+  for (const findings of [[{ ...fixed, changeSummary: " ".repeat(1023) + "ok" }], [fixed, fixed], [{ ...fixed, fixSha: "a".repeat(64) }]]) {
+    await assert.rejects(() => tool.execute("1", { summary: "Fixed", findings }), /Invalid arp-fix findings|Duplicate finding/);
+    assert.throws(() => statSync(out), { code: "ENOENT" });
+  }
+  await tool.execute("2", { summary: "Fixed", findings: [fixed] });
+  assert.equal(statSync(out).mode & 0o777, 0o600);
+  assert.deepEqual(handoff(out, "arp-fix").findings, [fixed]);
 });
 
 test("validateHandoffPayload validates arp-fix findings entries", () => {

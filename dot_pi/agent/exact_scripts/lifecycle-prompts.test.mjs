@@ -111,6 +111,16 @@ test("prompts wire deterministic helper scripts for each automated operation", (
   assert.match(prompt("learn.md"), /learn-evidence\.mjs/);
 });
 
+test("managed writer prompts use one slice writer location and require the handoff tool", () => {
+  const execute = prompt("execute.md");
+  assert.match(execute, /\*\*Execution writer:\*\* <id>` inside the completed slice/);
+  assert.equal((execute.match(/\*\*Execution writer:/g) ?? []).length, 1);
+  assert.match(execute, /Never commit .*\*\*In progress\*\*/);
+  for (const name of ["execute.md", "simplify.md", "systematic-review.md"]) {
+    assert.doesNotMatch(prompt(name), /submit_stage_handoff`\s*\(or /, name);
+  }
+});
+
 test("core skills referenced by lifecycle prompts exist in skill roots", () => {
   const requiredSkills = [
     "skill-loader",

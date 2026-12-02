@@ -154,7 +154,7 @@ const PHASE_PROGRESS: Record<Exclude<Phase, "recovery">, number> = {
   fix: 75,
 };
 
-function encodeOsc7501Text(value: string, maxBytes: number): string {
+function boundedOsc7501Text(value: string, maxBytes: number): string {
   const sanitized = value.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
   let bytes = 0;
   let end = 0;
@@ -164,7 +164,11 @@ function encodeOsc7501Text(value: string, maxBytes: number): string {
     bytes += chBytes;
     end += ch.length;
   }
-  return Buffer.from(sanitized.slice(0, end), "utf8").toString("base64");
+  return sanitized.slice(0, end);
+}
+
+function encodeOsc7501Text(value: string, maxBytes: number): string {
+  return Buffer.from(boundedOsc7501Text(value, maxBytes), "utf8").toString("base64");
 }
 
 function formatStageRunnerStatus(status: {
@@ -199,8 +203,13 @@ function formatStageRunnerStatus(status: {
 
 export function rexActivity(write: (sequence: string) => void) {
   let previous = "";
+  let runId: string | undefined;
   function report(status: Parameters<typeof formatStageRunnerStatus>[0]) {
     if (process.env.PI_PROGRAM_STATUS === "0") return;
+    if (runId && status.state !== "clear") {
+      const suffix = ` [${runId}]`;
+      status = { ...status, message: boundedOsc7501Text(status.message ?? "", 2048 - Buffer.byteLength(suffix)) + suffix };
+    }
     const sequence = formatStageRunnerStatus(status);
     if (sequence === previous) return;
     try {
@@ -211,14 +220,17 @@ export function rexActivity(write: (sequence: string) => void) {
     }
   }
   return {
+    setRunId: (id?: string) => { runId = id; },
     phase: (phase: Exclude<Phase, "recovery">) =>
       report({ state: "working", message: phaseLabel(phase), progress: PHASE_PROGRESS[phase] }),
     working: (message: string, progress?: number) =>
       report({ state: "working", message, progress }),
     recovery: (message: string) => report({ state: "blocked", kind: "question", message }),
     permission: (message: string) => report({ state: "blocked", kind: "permission", message }),
-    end: (state: "done" | "error" | "clear", message?: string) =>
-      report({ state, ...(message && (state === "done" || state === "error") ? { message } : {}) }),
+    end: (state: "done" | "error" | "clear", message?: string) => {
+      report({ state, ...(message && (state === "done" || state === "error") ? { message } : {}) });
+      runId = undefined;
+    },
   };
 }
 
@@ -428,7 +440,8 @@ export default function stageRunner(pi: ExtensionAPI) {
       },
       onEvent: event => {
         trackPublishedPr(pi, event);
-        if (event.type === "phase") {
+        if (event.type === "run-start") activity.setRunId(event.runId);
+        else if (event.type === "phase") {
           if (event.phase === "recovery") activity.recovery(event.message);
           else activity.phase(event.phase);
         } else if (event.type === "recovery-status") {

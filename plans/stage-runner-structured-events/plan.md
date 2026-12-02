@@ -17,6 +17,15 @@
 | `feature-worktree` | `prompt-required` | Required before writing `plan.md` | Created `maruina/stage-runner-structured-events` from `origin/main` via Worktrunk |
 | `write` | `skill-loader` | Drafting durable Markdown plan | Applied direct, concrete prose and exact symbol/file naming |
 
+### Execution
+| Skill | Source | Why loaded | How used |
+|---|---|---|---|
+| `skill-loader` | `prompt-required` | Select execution guidance | Matched state, terminal output, and documentation work to skills |
+| `chezmoi` | `skill-loader` | Managed Pi extension sources | Kept edits in the source worktree and did not apply targets |
+| `codebase-research` | `skill-loader` | State reader and OSC status behavior affect multiple callers | Traced `readRunState()`, `rexActivity()`, and the runner lifecycle before editing |
+| `write` | `skill-loader` | Ledger and commit prose | Recorded findings with exact commands and names |
+| `learning-candidates` | `prompt-required` | Managed child environment affected the test suite | Recorded the test isolation requirement |
+
 ## Implementation Contract
 ### Components Affected
 | Component | Files | Responsibility | Verification |
@@ -117,15 +126,18 @@ The system SHALL include `[<runId>]` in OSC 7501 `program_status` messages (incl
 ### Task 1: Add `RecoveryState` and `appendRunEvent()` in `_state.ts` and OSC 7501 `setRunId()` in `index.ts`
 **Delivers:** Validated `recovery` field in `RunState` (using `isRexId`), `0o600` NDJSON `appendRunEvent()` in `_state.ts`, and backward-compatible `setRunId()` in `rexActivity()` (`index.ts`), with unit tests in `_state.test.ts` and `_runner.test.ts`.
 **Blocked by:** None
+**Execution writer:** openai/gpt-6.2-sol
 **Traces to:** Requirement: `state.json` recovery metadata and `events.jsonl` NDJSON log; Requirement: OSC 7501 `runId` correlation
 **Files:** `dot_pi/agent/exact_extensions/stage-runner/_state.ts`, `dot_pi/agent/exact_extensions/stage-runner/_state.test.ts`, `dot_pi/agent/exact_extensions/stage-runner/index.ts`, `dot_pi/agent/exact_extensions/stage-runner/_runner.test.ts`
 
-- [ ] Install dependencies in `dot_pi/agent/` with `npm ci --ignore-scripts` if `dot_pi/agent/node_modules` is absent.
-- [ ] Add failing unit tests in `_state.test.ts` (valid/invalid `recovery` field in `readRunState()`, `appendRunEvent()` writing `0o600` `schemaVersion: 1` NDJSON lines, rejecting symlinks via `O_NOFOLLOW`, rejecting non-private mode, and rejecting oversized >16 KiB lines) and `_runner.test.ts` (`rexActivity().setRunId()` always appending `[<runId>]` including when the `done` body already mentions `runId`, truncating a >2,048-byte body so `[<runId>]` is never cut off, clearing `runId` inside `end()` after emitting the terminal record, and leaving `end("clear")` unchanged).
-- [ ] Update `_state.ts` (importing `isRexId` from `../_shared/rex.ts`) with `RecoveryState`, `RunEventRecord` (`schemaVersion: 1`), `recovery` validation in `readRunState()`, and `appendRunEvent(dir, record)` (`O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`, mode `0o600`, `fstatSync` regular-file/uid/mode check, single `writeSync` with length check throwing on short write, max 16 KiB per line, with `deliberate:` note covering line cap, human-turn-bounded record count, and `prune()`).
-- [ ] Update `rexActivity()` and `runExclusive()` in `index.ts` to add `setRunId(runId?: string)` (truncating message body first and always appending ` [${runId}]` on non-clear messages), reset `runId = undefined` inside `end()` after reporting, and call `activity.setRunId(event.runId)` on `event.type === "run-start"`.
-- [ ] Run `cd dot_pi/agent && npm test && npm run typecheck`; expect all unit tests, cycle check, and typecheck to pass.
-- [ ] Commit with `feat(stage-runner): add recovery state schema, events.jsonl, and OSC runId correlation`.
+- [x] Install dependencies in `dot_pi/agent/` with `npm ci --ignore-scripts` if `dot_pi/agent/node_modules` is absent.
+- [x] Add failing unit tests in `_state.test.ts` (valid/invalid `recovery` field in `readRunState()`, `appendRunEvent()` writing `0o600` `schemaVersion: 1` NDJSON lines, rejecting symlinks via `O_NOFOLLOW`, rejecting non-private mode, and rejecting oversized >16 KiB lines) and `_runner.test.ts` (`rexActivity().setRunId()` always appending `[<runId>]` including when the `done` body already mentions `runId`, truncating a >2,048-byte body so `[<runId>]` is never cut off, clearing `runId` inside `end()` after emitting the terminal record, and leaving `end("clear")` unchanged).
+- [x] Update `_state.ts` (importing `isRexId` from `../_shared/rex.ts`) with `RecoveryState`, `RunEventRecord` (`schemaVersion: 1`), `recovery` validation in `readRunState()`, and `appendRunEvent(dir, record)` (`O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`, mode `0o600`, `fstatSync` regular-file/uid/mode check, single `writeSync` with length check throwing on short write, max 16 KiB per line, with `deliberate:` note covering line cap, human-turn-bounded record count, and `prune()`).
+- [x] Update `rexActivity()` and `runExclusive()` in `index.ts` to add `setRunId(runId?: string)` (truncating message body first and always appending ` [${runId}]` on non-clear messages), reset `runId = undefined` inside `end()` after reporting, and call `activity.setRunId(event.runId)` on `event.type === "run-start"`.
+- [x] Run `cd dot_pi/agent && npm test && npm run typecheck`; expect all unit tests, cycle check, and typecheck to pass.
+- [x] Commit with `feat(stage-runner): add recovery state schema, events.jsonl, and OSC runId correlation`.
+
+The focused tests failed before implementation and passed after implementation. `npm test` inherited `PI_STAGE_RUNNER_CHILD=1`, which disabled user-context hooks in tests that exercise parent Pi behavior. `env -u PI_STAGE_RUNNER_CHILD npm test` passed (469 passed, 4 skipped), and `npm run typecheck` passed. `appendRunEvent()` also uses `O_NONBLOCK` so a FIFO cannot block `openSync()` before `fstatSync()` checks the descriptor.
 
 ### Task 2: Wire `events.jsonl` and live `recovery` metadata in `supervise()`
 **Delivers:** `supervise()` mirrors `recovery` (`stage`, `blockId`, `failureFile`, `attemptDir`, `working`) in `state.json` during recovery (clearing in `finally` unless `isUncertain()` is true) and appends file-only `schemaVersion: 1` lifecycle records to `events.jsonl` best-effort, verified by integration tests.
@@ -151,6 +163,9 @@ The system SHALL include `[<runId>]` in OSC 7501 `program_status` messages (incl
 - [ ] Commit docs/verification ledger updates with `docs(stage-runner): document structured events and recovery metadata`.
 
 Note: Keep temporary `dot_pi/agent/node_modules` installed until independent `/verify` completes, then remove it before final closeout.
+
+## Learning candidates
+- 2026-12-02: In a managed child, Pi tests that exercise parent behavior can inherit `PI_STAGE_RUNNER_CHILD=1`. Use `env -u PI_STAGE_RUNNER_CHILD npm test` so each test controls the child flag — evidence: `dot_pi/agent/exact_extensions/user-context.test.mjs` failed in five cases with the inherited flag and passed with it unset.
 
 ## Post-publication validation
 - **Live event-driven supervision observation:** After independent `/verify`, apply only the reviewed targets with `chezmoi --source "$PWD" apply ~/.pi/agent/extensions/stage-runner/{_state.ts,_state.test.ts,_runner.ts,index.ts,_runner.test.ts,_integration.test.ts,_fixtures/rex.mjs,README.md}`, restart Pi in Rex, and observe a `/stage-runner` run via `rex events -s "$REX_BLOCK" --json`. Owner: `@maruina`. Trigger: after `/verify` passes and targets are applied, before relying on event-driven external supervisors. Expected evidence: OSC 7501 `program_status_changed` records carry `[<runId>]`, and `~/.pi/agent/lifecycle-runs/<runId>/events.jsonl` records `0o600` NDJSON transitions ending with `run-end`. Gates: adopting event-driven external supervision scripts.

@@ -294,6 +294,37 @@ test("Rex activity writes spec-compliant bounded OSC 7501 child records on trans
   }
 });
 
+test("Rex activity preserves the run ID suffix within the OSC byte cap and clears it on end", (t) => {
+  const previous = process.env.PI_PROGRAM_STATUS;
+  process.env.PI_PROGRAM_STATUS = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_PROGRAM_STATUS;
+    else process.env.PI_PROGRAM_STATUS = previous;
+  });
+  const writes: string[] = [];
+  const activity = rexActivity(sequence => writes.push(sequence));
+  const runId = "run-123-00000000-0000-4000-8000-000000000000";
+  const suffix = ` [${runId}]`;
+  const message = () => Buffer.from(/:msg=([^\x1b]+)/.exec(writes.at(-1)!)![1], "base64").toString();
+  activity.setRunId(runId);
+  activity.phase("execute");
+  assert.equal(message(), "execute" + suffix);
+  activity.recovery("é".repeat(1500));
+  assert.equal(message(), "é".repeat(Math.floor((2048 - Buffer.byteLength(suffix)) / 2)) + suffix);
+  activity.end("done", `Run complete; evidence /tmp/${runId}`);
+  assert.equal(message(), `Run complete; evidence /tmp/${runId}` + suffix);
+  activity.phase("execute");
+  assert.equal(message(), "execute");
+  activity.setRunId(runId);
+  activity.end("error", "Run stopped");
+  assert.equal(message(), "Run stopped" + suffix);
+  activity.setRunId(runId);
+  activity.end("clear");
+  assert.equal(writes.at(-1), "\x1b]7501;state=clear:id=stage-runner\x1b\\");
+  activity.phase("execute");
+  assert.equal(message(), "execute");
+});
+
 test("cancellation clears the runner child record and removes its widget", async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rex-"));
   const server = createServer();

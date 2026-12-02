@@ -21,7 +21,7 @@ Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic
    sqlite3 ~/.pi/agent/stage-runner.db "SELECT id, stage, seq, status, error FROM attempts WHERE run_id = '<run-id>';"
    sqlite3 ~/.pi/agent/stage-runner.db "SELECT ts, type, payload_json FROM events WHERE run_id = '<run-id>';"
    ```
-4. If a lock is marked `uncertain` (for example after an interrupted rebase or recovery pane), inspect the lock row (`SELECT * FROM locks;`) and `git status` in the worktree before manually deleting the lock row.
+4. If a lock remains `uncertain` (for example after an interrupted rebase or recovery pane) or stays `active` after a hard crash, inspect `SELECT * FROM locks;`, confirm the owning PID is no longer running, and check `git status` in the worktree before manually deleting the lock row (`DELETE FROM locks WHERE worktree_path = '<path>';`).
 
 ---
 

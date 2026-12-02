@@ -263,6 +263,10 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
         onSkills: (labels) => ctx.emit({ type: "skills", labels }),
         onTurnEnd,
       });
+      const resumedInfo = readSessionInfo(sessionDir, ctx.cwd, saved.sessionId);
+      if (resumedInfo.models.some((m) => m !== modelId(ctx.options.models.execute))) {
+        throw new Error("Automatic resume session used an unexpected model");
+      }
     }
 
     lastSessionId = result.sessionId;
@@ -836,6 +840,8 @@ async function runPublishAndArp(
       turns: childRes.turns,
       elapsedMs: childRes.elapsedMs,
     });
+    const updatedWriters = [...new Set([...run.writers, modelId(ctx.options.models.execute)])];
+    ctx.store.updateRun(ctx.runId, { writers: updatedWriters, currentHead: candidate });
     ctx.pendingArp = { head: candidate, fixes, evidencePath };
     return "verify";
   } catch (error) {

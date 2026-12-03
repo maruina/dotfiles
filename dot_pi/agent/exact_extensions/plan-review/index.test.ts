@@ -208,6 +208,49 @@ exec "${realGit}" "$@"
 );
 
 test(
+  "/plan-review-cancel and session_shutdown during the delivery-time blob read send no follow-up",
+  withHarness(async (h) => {
+    // A git wrapper blocks the delivery-time `ls-tree` (the second one) until the test releases it,
+    // so the stop arrives after the reviewer child exited and before findings delivery.
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const binDir = path.join(h.root, "bin");
+    fs.mkdirSync(binDir);
+    for (const stop of ["cancel", "shutdown"] as const) {
+      const countFile = path.join(h.root, `ls-tree-count-${stop}`);
+      const pending = path.join(h.root, `pending-${stop}`);
+      const release = path.join(h.root, `release-${stop}`);
+      fs.writeFileSync(
+        path.join(binDir, "git"),
+        `#!/bin/sh
+if [ "$1" = "ls-tree" ]; then
+  n=$(($(cat "${countFile}" 2>/dev/null || echo 0) + 1)); echo "$n" > "${countFile}"
+  if [ "$n" = 2 ]; then
+    touch "${pending}"
+    i=0; while [ ! -f "${release}" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
+  fi
+fi
+exec "${realGit}" "$@"
+`,
+        { mode: 0o755 },
+      );
+      const s = setup(h, "blocking", {}, { PATH: `${binDir}:${process.env.PATH ?? ""}` });
+      await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
+      await s.waitUntil(() => fs.existsSync(pending), "delivery-time blob read did not start");
+      const errorsBefore = s.notices.filter((n) => n.type === "error").length;
+      const stopped =
+        stop === "cancel" ? s.commands.get("plan-review-cancel")!("", s.ctx) : s.events.get("session_shutdown")!();
+      fs.writeFileSync(release, "");
+      await stopped;
+      await s.settled();
+      assert.equal(s.sent.length, 0, JSON.stringify(s.notices));
+      assert.equal(s.notices.find((n) => n.type === "warning"), undefined);
+      if (stop === "shutdown") assert.equal(s.notices.filter((n) => n.type === "error").length, errorsBefore);
+      assert.match(s.osc.at(-1)!, /state=clear:id=plan-review/);
+    }
+  }),
+);
+
+test(
   "/plan-review-cancel and session_shutdown abort an active review and clear the widget",
   withHarness(async (h) => {
     for (const stop of ["cancel", "shutdown"] as const) {

@@ -156,6 +156,8 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
             display.onEvent(event);
           },
         });
+        // Cancel or shutdown can arrive after the reviewer child exits; do not report or deliver then.
+        signal.throwIfAborted();
         const counts = summarizeFindings(handoff.findings);
         if (!handoff.findings.some(isBlocking)) {
           ctx.ui.notify(
@@ -165,7 +167,9 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
           return `Plan review clean: ${counts} (${runId})`;
         }
         // The planning session can commit plan edits while the reviewer runs.
-        if ((await readPlanBlob(target.root, target.planRel, env)) !== handoff.reviewedBlob) {
+        const currentBlob = await readPlanBlob(target.root, target.planRel, env);
+        signal.throwIfAborted();
+        if (currentBlob !== handoff.reviewedBlob) {
           ctx.ui.notify(
             `Plan review is stale: ${target.planRel} changed at HEAD after blob ${handoff.reviewedBlob}. Findings were not sent. Rerun /plan-review ${target.planPath}`,
             "warning",

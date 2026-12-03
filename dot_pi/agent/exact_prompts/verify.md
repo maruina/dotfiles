@@ -38,7 +38,7 @@ Run only read-only, non-fixing checks. Prior `/execute` output and plan checkbox
 ## Independent semantic review
 For behavior-bearing candidates, require an independent verifier model that differs from every supplied writer model (`--implemented-by` and, if provided, `--simplified-by`). Manual runs require a fresh `/new` session; stage-runner runs use a fresh child session.
 
-- Compare `## Current Model` with writer provenance; missing provenance or any match returns `BLOCKED`.
+- Compare `## Current Model` with writer provenance; missing provenance or any match returns `BLOCKED`. Treat `cost-router/auto` as an explicit relaxed writer provenance: do not block solely because `cost-router/auto` could have routed to the verifier's model family, as long as the verifier itself is a concrete non-router model that does not match any concrete `--implemented-by` or `--simplified-by` ID.
 - Load applicable skills via `skill-loader`.
 - Before inspecting the diff, list expected invariants, boundary cases, and failure modes from requirements and pre-edit interfaces (`git show <selected-base>:<path>`).
 - Review diff, implementation, tests, and fresh evidence in bounded sections for correctness, security, concurrency, compatibility, maintainability, idempotency, boundary values, and stale docs/`AGENTS.md`. Validate material findings against source, tests, or command output; confirmed or unresolved material concerns block.

@@ -639,9 +639,13 @@ async function handleRecovery(
   const saved = readSessionInfo(rec.sessionDir, ctx.cwd, rec.freshWriter ? undefined : rec.sessionId);
   const verifierId = modelId(ctx.options.models.verify);
   const writers = new Set(run.writers);
-  for (const w of saved.models) {
-    if (w === verifierId) throw new Error("Recovery used verifier model");
-    writers.add(w);
+  if (model.provider === "cost-router") {
+    writers.add(modelId(model));
+  } else {
+    for (const w of saved.models) {
+      if (w === verifierId) throw new Error("Recovery used verifier model");
+      writers.add(w);
+    }
   }
 
   const head = await ctx.git.head();

@@ -113,6 +113,7 @@ test("lifecycle prompts separate slice readiness from post-publication gates", (
   const verify = prompt("verify.md");
   assert.match(verify, /A missing pre-publication check or prerequisite returns `BLOCKED`/);
   assert.match(verify, /report it as pending and name the action that must not proceed/);
+  assert.match(verify, /Treat `cost-router\/auto` as an explicit relaxed writer provenance/);
 });
 
 test("managed writer prompts use one slice writer location and require the handoff tool", () => {

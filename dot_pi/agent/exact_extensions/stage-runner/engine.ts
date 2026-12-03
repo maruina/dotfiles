@@ -15,6 +15,7 @@ import { createGit, isDefaultBranch, type GitClient } from "../_shared/git.ts";
 import { scrubbedGhEnv } from "../_shared/github.ts";
 import {
   DEFAULT_WALL_MS,
+  findSessionFile,
   modelId,
   readSessionInfo,
   runChild,
@@ -233,7 +234,12 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
 
       // Verify saved session model provenance and branch before 1x automatic resume.
       const saved = readSessionInfo(sessionDir, ctx.cwd, error.sessionId);
-      if (saved.models.some((m) => m !== modelId(ctx.options.models.execute))) {
+      const expectedExecute = modelId(ctx.options.models.execute);
+      const executeMatches = (models: readonly string[]) =>
+        ctx.options.models.execute.provider === "cost-router"
+          ? models.includes(expectedExecute)
+          : models.every((m) => m === expectedExecute);
+      if (!executeMatches(saved.models)) {
         throw new Error(`${error.message}; automatic resume skipped: saved session model mismatch`);
       }
       if (!ctx.store.ownsLock(ctx.cwd, ctx.runId) || (await ctx.git.branch()) !== run.branch) {
@@ -265,7 +271,7 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
         onTurnEnd,
       });
       const resumedInfo = readSessionInfo(sessionDir, ctx.cwd, saved.sessionId);
-      if (resumedInfo.models.some((m) => m !== modelId(ctx.options.models.execute))) {
+      if (!executeMatches(resumedInfo.models)) {
         throw new Error("Automatic resume session used an unexpected model");
       }
     }
@@ -581,6 +587,9 @@ async function handleRecovery(
       `Repair the feature without publishing. Read failure details in ${failureFile}.`,
     ];
   } else {
+    if (!findSessionFile(rec.sessionDir, rec.sessionId)) {
+      throw rec.error;
+    }
     const saved = readSessionInfo(rec.sessionDir, ctx.cwd, rec.sessionId);
     recoveryArgs = ["--session", saved.file];
   }

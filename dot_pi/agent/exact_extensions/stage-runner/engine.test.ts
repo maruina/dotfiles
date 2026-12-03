@@ -964,3 +964,36 @@ test("continueFromPlan continues from slice 2 after plan.md was edited mid-run, 
     h.cleanup();
   }
 });
+
+test("startup crash before session creation surfaces child error instead of missing-session error", async () => {
+  const h = createHarness();
+  try {
+    const crashBin = path.join(h.root, "pi-crash.mjs");
+    fs.writeFileSync(
+      crashBin,
+      `process.stderr.write('Error: Unknown provider "bad-provider"\\n'); process.exit(1);\n`,
+      { mode: 0o755 },
+    );
+
+    await assert.rejects(
+      () =>
+        runPlan({
+          cwd: h.repoDir,
+          plan: h.planPath,
+          dbPath: h.dbPath,
+          runsDir: h.runsDir,
+          models: MODELS,
+          profilePath: h.profilePath,
+          executable: process.execPath,
+          prefix: [crashBin],
+          env: h.env,
+          signal: AbortSignal.timeout(15_000),
+          confirm: async () => true,
+          onEvent: () => {},
+        }),
+      /Unknown provider "bad-provider"/,
+    );
+  } finally {
+    h.cleanup();
+  }
+});

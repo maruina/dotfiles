@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parseNdjsonStream, readSessionInfo, runChild, WallTimeoutError } from "./pi-child.ts";
+import { parseNdjsonStream, providerExtensions, readSessionInfo, runChild, WallTimeoutError } from "./pi-child.ts";
 
 const MODEL = { provider: "anthropic", id: "claude-opus-4-6", thinking: "high" };
 
@@ -141,6 +141,64 @@ test("readSessionInfo extracts writer models and rejects mismatched cwd or sessi
 
     assert.throws(() => readSessionInfo(sessionDir, os.tmpdir(), "s1"), /Saved session identity mismatch/);
     assert.throws(() => readSessionInfo(sessionDir, realTmp, "wrong-id"), /Expected saved Pi session/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("providerExtensions and runChild load cost-router only when provider is cost-router and file exists", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-child-cost-router-"));
+  try {
+    const extPath = path.join(
+      tmp,
+      "go/src/github.com/DataDog/datadog-pi-packages/packages/cost-router/extensions/cost-router/index.ts",
+    );
+    const env = { ...process.env, HOME: tmp };
+
+    // Missing file -> empty
+    assert.deepEqual(providerExtensions(env, "cost-router"), []);
+
+    fs.mkdirSync(path.dirname(extPath), { recursive: true });
+    fs.writeFileSync(extPath, "export default function () {}\n");
+
+    assert.deepEqual(providerExtensions(env, "cost-router"), [extPath]);
+    assert.deepEqual(providerExtensions(env, "anthropic"), []);
+
+    const stub = writeStubPi(
+      tmp,
+      `const args = process.argv.slice(2);
+const exts = [];
+for (let i = 0; i < args.length; i++) if (args[i] === "--extension") exts.push(args[i + 1]);
+process.stdout.write(JSON.stringify({ type: "session", id: "s1" }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(exts) }] } }) + "\\n");
+process.stdout.write(JSON.stringify({ type: "agent_settled", aborted: false }) + "\\n");
+`,
+    );
+
+    const routed = await runChild({
+      cwd: tmp,
+      model: { provider: "cost-router", id: "auto", thinking: "high" },
+      prompt: "hello",
+      sessionDir: path.join(tmp, "sessions-routed"),
+      extensions: [extPath], // deduplicated
+      env,
+      executable: process.execPath,
+      prefix: [stub],
+      signal: AbortSignal.timeout(5_000),
+    });
+    assert.deepEqual(JSON.parse(routed.lastText), [extPath]);
+
+    const direct = await runChild({
+      cwd: tmp,
+      model: MODEL,
+      prompt: "hello",
+      sessionDir: path.join(tmp, "sessions-direct"),
+      env,
+      executable: process.execPath,
+      prefix: [stub],
+      signal: AbortSignal.timeout(5_000),
+    });
+    assert.deepEqual(JSON.parse(direct.lastText), []);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

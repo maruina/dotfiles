@@ -68,6 +68,19 @@ function gatewayExtensionPath(env: NodeJS.ProcessEnv): string {
   );
 }
 
+function costRouterExtensionPath(env: NodeJS.ProcessEnv): string {
+  return path.join(
+    env.HOME ?? "",
+    "go/src/github.com/DataDog/datadog-pi-packages/packages/cost-router/extensions/cost-router/index.ts",
+  );
+}
+
+export function providerExtensions(env: NodeJS.ProcessEnv, provider: string): string[] {
+  if (provider !== "cost-router") return [];
+  const file = costRouterExtensionPath(env);
+  return fs.existsSync(file) ? [file] : [];
+}
+
 const sharedGuardrailExtensions = [
   path.resolve(import.meta.dirname, "../compute-guardrails.ts"),
   path.resolve(import.meta.dirname, "../context-kit/index.ts"),
@@ -259,7 +272,11 @@ export async function runChild<S extends HandoffStage>(spec: ChildSpec<S>): Prom
   if (spec.noContextFiles) args.push("--no-context-files");
   if (spec.tools?.length) args.push("--tools", spec.tools.join(","));
   if (spec.excludeTools?.length) args.push("--exclude-tools", spec.excludeTools.join(","));
-  for (const ext of spec.extensions ?? []) {
+  const extensions = new Set(spec.extensions ?? []);
+  for (const ext of providerExtensions(env, spec.model.provider)) {
+    extensions.add(ext);
+  }
+  for (const ext of extensions) {
     args.push("--extension", ext);
   }
   args.push(spec.prompt);

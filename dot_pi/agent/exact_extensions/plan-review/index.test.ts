@@ -68,16 +68,17 @@ function setup(
     prefix: [PI_STUB],
     profilePath: h.profilePath,
   });
-  // The command runs in the background; the progress widget is cleared when it settles.
-  const settled = async () => {
+  // The command runs in the background; poll until the expected UI signal arrives.
+  const waitUntil = async (ready: () => boolean, failure: string) => {
     const deadline = Date.now() + 20_000;
-    while (widgets.at(-1) !== undefined || widgets.length < 2) {
-      if (Date.now() > deadline) throw new Error("plan review did not settle");
+    while (!ready()) {
+      if (Date.now() > deadline) throw new Error(failure);
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   };
+  const settled = () => waitUntil(() => widgets.at(-1) === undefined && widgets.length >= 2, "plan review did not settle");
   const run = (arg: string) => commands.get("plan-review")!(arg, ctx);
-  return { run, settled, commands, events, sent, notices, osc, ctx };
+  return { run, settled, waitUntil, commands, events, sent, notices, osc, ctx };
 }
 
 function withHarness(fn: (h: PlanReviewHarness) => Promise<void>) {
@@ -212,7 +213,7 @@ test(
     for (const stop of ["cancel", "shutdown"] as const) {
       const s = setup(h, "hang");
       await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await s.waitUntil(() => s.osc.some((seq) => seq.includes("state=working")), "plan review did not start");
       await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
       assert.match(s.notices.at(-1)!.message, /idle interactive parent session/);
       const errorsBefore = s.notices.filter((n) => n.type === "error").length;

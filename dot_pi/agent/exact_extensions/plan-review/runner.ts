@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { runGitAsync } from "../_shared/git.ts";
+import { createGit, runGitAsync } from "../_shared/git.ts";
 import type { PlanReviewFinding, PlanReviewHandoff } from "../_shared/handoff.ts";
 import { modelId, readSessionInfo, runChild, stageChildExtensions, type ModelChoice } from "../_shared/pi-child.ts";
 import { splitModelSpec, type EngineEvent } from "../_shared/stage-ui.ts";
@@ -53,12 +53,6 @@ export async function readPlanBlob(root: string, planRel: string, env?: NodeJS.P
   return match?.[1];
 }
 
-async function assertCleanWorktree(root: string, env?: NodeJS.ProcessEnv): Promise<void> {
-  if (await runGitAsync(root, ["status", "--porcelain=v1", "--untracked-files=all"], { env })) {
-    throw new Error(`Worktree ${root} is dirty; commit or stash changes before /plan-review`);
-  }
-}
-
 export async function resolvePlanTarget(o: {
   cwd: string;
   planPath?: string;
@@ -92,12 +86,15 @@ export async function resolvePlanTarget(o: {
     throw new Error(`Expected an existing plan.md: ${planPath}`);
   }
   planPath = fs.realpathSync(planPath);
-  const root = fs.realpathSync(await runGitAsync(path.dirname(planPath), ["rev-parse", "--show-toplevel"], { env: o.env }));
+  const root = fs.realpathSync(await createGit(path.dirname(planPath), o.env).topLevel());
+  const git = createGit(root, o.env);
   const planRel = path.relative(root, planPath);
-  await assertCleanWorktree(root, o.env);
+  if (!(await git.isClean())) {
+    throw new Error(`Worktree ${root} is dirty; commit or stash changes before /plan-review`);
+  }
   const blob = await readPlanBlob(root, planRel, o.env);
   if (!blob) throw new Error(`${planRel} is not tracked at HEAD in ${root}; commit plan.md before /plan-review`);
-  const head = await runGitAsync(root, ["rev-parse", "HEAD"], { env: o.env });
+  const head = await git.head();
   return { root, planPath, planRel, head, blob };
 }
 
@@ -184,14 +181,12 @@ export async function runPlanReview(o: PlanReviewOptions): Promise<PlanReviewRes
     throw new Error(`Reviewer ${reviewer} must differ from every planning-session model`);
   }
   const env = o.env ?? process.env;
+  const git = createGit(target.root, env);
 
   // The parent session can change the worktree while the user picks a reviewer.
   const assertUnchanged = async (when: string) => {
-    const [status, head] = await Promise.all([
-      runGitAsync(target.root, ["status", "--porcelain=v1", "--untracked-files=all"], { env }),
-      runGitAsync(target.root, ["rev-parse", "HEAD"], { env }),
-    ]);
-    if (status) throw new Error(`Worktree ${target.root} became dirty ${when}`);
+    const [clean, head] = await Promise.all([git.isClean(), git.head()]);
+    if (!clean) throw new Error(`Worktree ${target.root} became dirty ${when}`);
     if (head !== target.head) throw new Error(`HEAD changed ${when}: ${target.head} -> ${head}`);
   };
   o.signal.throwIfAborted();

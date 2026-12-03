@@ -191,15 +191,9 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
           }
         };
         const counts = summarizeFindings(handoff.findings);
-        if (!handoff.findings.some(isBlocking)) {
-          assertIndependent();
-          ctx.ui.notify(
-            `Plan review found ${counts}. Reviewer summary: ${safeText(handoff.summary)}\nNext: /stage-runner ${formatCommandPath(target.planPath)}`,
-            "info",
-          );
-          return `Plan review clean: ${counts} (${runId})`;
-        }
-        // A queued follow-up is consumed only after the active turn, which can edit or commit plan.md first.
+        const blocking = handoff.findings.some(isBlocking);
+        // The active turn can edit or commit plan.md before a queued follow-up runs or the user acts on
+        // the clean /stage-runner handoff. So check freshness before either result is delivered.
         // Wait until Pi is idle. If a turn starts during the async reads, wait and check again.
         const git = createGit(target.root, env);
         let reason: string | undefined;
@@ -220,10 +214,17 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
         }
         if (reason) {
           ctx.ui.notify(
-            `Plan review is stale: ${target.planRel} ${reason} after blob ${handoff.reviewedBlob}. Findings were not sent. Rerun /plan-review ${formatCommandPath(target.planPath)}`,
+            `Plan review is stale: ${target.planRel} ${reason} after blob ${handoff.reviewedBlob}. ${blocking ? "Findings were not sent" : "The clean result does not apply"}. Rerun /plan-review ${formatCommandPath(target.planPath)}`,
             "warning",
           );
           return `Plan review stale: ${counts} (${runId})`;
+        }
+        if (!blocking) {
+          ctx.ui.notify(
+            `Plan review found ${counts}. Reviewer summary: ${safeText(handoff.summary)}\nNext: /stage-runner ${formatCommandPath(target.planPath)}`,
+            "info",
+          );
+          return `Plan review clean: ${counts} (${runId})`;
         }
         pi.sendMessage(
           {

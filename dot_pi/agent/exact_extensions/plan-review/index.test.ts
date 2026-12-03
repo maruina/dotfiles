@@ -268,9 +268,11 @@ exec "${realGit}" "$@"
   }),
 );
 
-for (const change of ["committed", "staged", "unstaged"] as const) {
+for (const [mode, change] of (["blocking", "notes"] as const).flatMap((mode) =>
+  (["committed", "staged", "unstaged"] as const).map((change) => [mode, change] as const),
+)) {
   test(
-    `/plan-review drops findings when plan.md changes (${change}) after both delivery reads sample Git`,
+    `/plan-review drops the ${mode} result when plan.md changes (${change}) after both delivery reads sample Git`,
     withHarness(async (h) => {
       const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
       const binDir = path.join(h.root, "bin");
@@ -311,7 +313,7 @@ esac
 `,
         { mode: 0o755 },
       );
-      const s = setup(h, "blocking", {}, {
+      const s = setup(h, mode, {}, {
         PATH: `${binDir}:${process.env.PATH ?? ""}`,
         REAL_GIT: realGit,
         TEST_ROOT: h.root,
@@ -322,7 +324,13 @@ esac
       assert.ok(fs.existsSync(path.join(h.root, "plan-changed")), JSON.stringify(s.notices));
       assert.equal(s.sent.length, 0);
       const stale = s.notices.find((n) => n.type === "warning");
-      assert.match(stale?.message ?? "", /Plan review is stale: .*Findings were not sent/);
+      assert.match(
+        stale?.message ?? "",
+        mode === "blocking"
+          ? /Plan review is stale: .*Findings were not sent/
+          : /Plan review is stale: .*The clean result does not apply/,
+      );
+      assert.equal(s.notices.find((n) => n.message.includes("Plan review found")), undefined);
     }),
   );
 }

@@ -69,10 +69,14 @@ test("retired prompts and legacy migrations are absent and unreferenced", () => 
 });
 
 test("stage-runner contract hooks match lifecycle prompts", () => {
-  for (const name of ["execute.md", "simplify.md", "verify.md"]) {
+  for (const name of ["execute.md", "simplify.md", "verify.md", "systematic-review.md"]) {
     assert.ok(prompt(name).includes("submit_stage_handoff"), `${name} must reference submit_stage_handoff`);
     assert.match(prompt(name), /Skip `resolve-worktree`/i, `${name} must skip resolve-worktree in stage-runner mode`);
   }
+});
+
+test("plan handoff offers /plan-review for committed plans", () => {
+  assert.match(prompt("plan.md"), /offer `\/plan-review <absolute-path-to-plan\.md>`/);
 });
 
 test("read-only and safety-critical prompts declare <HARD-GATE> and required tool boundaries", () => {

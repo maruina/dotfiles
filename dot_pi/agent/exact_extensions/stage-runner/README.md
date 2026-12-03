@@ -1,7 +1,7 @@
 # Stage Runner
 Run a committed `plan.md` autonomously through execution, simplification, independent verification, GitHub publication, and (in the work profile for `ddoghq/*` and `ddoghq-sandbox/*`) Agentic Review Platform (ARP) review and settlement.
 
-Standalone PR review lives in the separate `arp-review/` extension (`/arp-review`).
+Standalone PR review lives in the separate `arp-review/` extension (`/arp-review`). Independent review of a committed `plan.md` lives in the separate `plan-review/` extension (`/plan-review`).
 
 ## Commands
 - `/stage-runner <plan-path> [--continue] [--execute <m>] [--simplify <m>] [--verify <m>]` — execute a committed plan, simplify once, verify independently, and publish the verified commit. Add `--continue` when continuing from a clean completed slice boundary (for example after editing `plan.md` mid-run or completing earlier slices manually); it pins the updated `plan.md`, computes the full feature baseline from `merge-base(origin/<default-branch>, HEAD)`, and preserves prior writer provenance from `plan.md` and SQLite.
@@ -26,7 +26,7 @@ Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic
 ---
 
 ## Architecture & Principles (For Future Sessions)
-Read this section before modifying `stage-runner/`, `arp-review/`, or `_shared/`.
+Read this section before modifying `stage-runner/`, `arp-review/`, `plan-review/`, or `_shared/`.
 
 ### Design rules (non-negotiable)
 1. **Single-writer SQLite store (`~/.pi/agent/stage-runner.db`).**
@@ -45,6 +45,7 @@ Read this section before modifying `stage-runner/`, `arp-review/`, or `_shared/`
 5. **Keep workflows separated.**
    - `stage-runner/` owns autonomous `plan.md` execution only.
    - `arp-review/` owns standalone `/arp-review` only.
+   - `plan-review/` owns `/plan-review` only: one read-only headless `/systematic-review` child per run, with no SQLite state or worktree lock. It accepts only a regular `plan.md` file, not a symlink, because a symlink target can be any tracked file that the follow-up would edit. It rejects the result when the worktree, `HEAD`, or the pinned `plan.md` blob changes, or when the reviewer session used a planning-session model, including a model that the planning session uses while the review runs. Before it shows the clean `/stage-runner` handoff or sends findings, it waits for the planning session to be idle, checks the `HEAD` blob, and uses a final path-scoped `git status` to reject a moved `HEAD` or staged or unstaged plan edits. Because it does not lock the worktree, the follow-up instructs the session to verify the blob and plan status again before editing. Its child sessions live under `~/.pi/agent/plan-review/runs/<run-id>/sessions/`.
    - Shared Git, GitHub, ARP, Pi-child, handoff, and UI helpers live in `_shared/`. Do not duplicate Git/GitHub/ARP loops across extensions.
 6. **Keep safety invariants real, avoid local-adversary theater.**
    - **Enforce:** clean worktree before/after every stage, pinned plan blob immutability, independent verifier model check (including session `.jsonl` provenance after recovery), explicit confirmation before any remote write, exact-SHA push + remote/PR head verification, worktree lock, and bounded retries/deadlines.
@@ -52,17 +53,17 @@ Read this section before modifying `stage-runner/`, `arp-review/`, or `_shared/`
 
 ### Module dependency DAG
 ```text
-stage-runner/index.ts (thin Pi UI & commands)      arp-review/index.ts (thin Pi UI & commands)
-        │                                                   │
-        ▼                                                   ▼
-stage-runner/engine.ts (flat StageHandler loop)    arp-review/runner.ts (standalone ARP loop)
-  ├── store.ts     (node:sqlite single writer)              │
-  ├── plan.ts      (plan.md slice/task parser)              │
-  ├── startup.ts   (rebase + startup-check + lease push)    │
-  ├── draft.ts     (PR title/body child via submit_stage_handoff)
-  ├── recovery.ts  (Rex recovery pane launcher)             │
-  ├── doctor.ts    (readiness checks)                       │
-  └──────────────────────────┬──────────────────────────────┘
+stage-runner/index.ts (thin Pi UI & commands)      arp-review/index.ts (thin Pi UI & commands)      plan-review/index.ts (Pi UI & commands)
+        │                                                   │                                              │
+        ▼                                                   ▼                                              ▼
+stage-runner/engine.ts (flat StageHandler loop)    arp-review/runner.ts (standalone ARP loop)       plan-review/runner.ts (single read-only review child)
+  ├── store.ts     (node:sqlite single writer)              │                                              │
+  ├── plan.ts      (plan.md slice/task parser)              │                                              │
+  ├── startup.ts   (rebase + startup-check + lease push)    │                                              │
+  ├── draft.ts     (PR title/body child via submit_stage_handoff)                                          │
+  ├── recovery.ts  (Rex recovery pane launcher)             │                                              │
+  ├── doctor.ts    (readiness checks)                       │                                              │
+  └──────────────────────────┬──────────────────────────────┴──────────────────────────────────────────────┘
                              ▼
   _shared/{git,github,handoff,pi-child,publish,arp,stage-ui,rex,profile,model}.ts
 ```

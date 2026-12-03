@@ -3,7 +3,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { qualifiedId } from "./model.ts";
 import type { ModelChoice } from "./pi-child.ts";
 
-export type Phase = "startup" | "execute" | "simplify" | "verify" | "recovery" | "publish" | "review" | "fix";
+export type Phase =
+  | "startup"
+  | "execute"
+  | "simplify"
+  | "verify"
+  | "recovery"
+  | "publish"
+  | "review"
+  | "fix"
+  | "plan-review";
 export type PlanSlice = { number: number; title: string };
 export type TaskProgress = { done: number; total: number; next?: { number: number; title: string } };
 
@@ -40,7 +49,8 @@ function truncateTitle(value: string): string {
   return chars.length > 60 ? chars.slice(0, 59).join("") + "…" : chars.join("");
 }
 
-const phaseLabel = (phase: Phase) => (phase === "review" ? "Waiting for ARP review" : phase);
+const phaseLabel = (phase: Phase) =>
+  phase === "review" ? "Waiting for ARP review" : phase === "plan-review" ? "Reviewing plan" : phase;
 
 export function phaseDisplay(
   widget: (lines: string[] | undefined) => void,
@@ -147,6 +157,7 @@ const PHASE_PROGRESS: Record<Exclude<Phase, "recovery">, number> = {
   publish: 90,
   review: 95,
   fix: 75,
+  "plan-review": 50,
 };
 
 function boundedUtf8(value: string, maxBytes: number): string {

@@ -110,7 +110,13 @@ export function stageChildExtensions(
     path.resolve(import.meta.dirname, "../user-context.ts"),
     path.resolve(import.meta.dirname, "../cost-optimization.ts"),
   ];
-  if (stage === "execute" || stage === "simplify" || stage === "verify" || stage === "arp-fix") {
+  if (
+    stage === "execute" ||
+    stage === "simplify" ||
+    stage === "verify" ||
+    stage === "arp-fix" ||
+    stage === "plan-review"
+  ) {
     optional.push(path.resolve(import.meta.dirname, "../lsp/index.ts"));
   }
   return [

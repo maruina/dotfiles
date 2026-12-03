@@ -213,8 +213,12 @@ export class StageStore {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, options?: { readOnly?: boolean }) {
     this.dbPath = dbPath;
+    if (options?.readOnly) {
+      this.db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5_000 });
+      return;
+    }
     if (dbPath !== ":memory:") {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     }
@@ -487,12 +491,10 @@ export class StageStore {
       );
   }
 
-  listAttempts(runId: string): AttemptRecord[] {
-    const rows = this.db.prepare("SELECT * FROM attempts WHERE run_id = ? ORDER BY id ASC").all(runId) as Record<
-      string,
-      unknown
-    >[];
-    return rows.map(rowToAttempt);
+  listAttempts(runId: string, limit = -1): AttemptRecord[] {
+    const rows = this.db.prepare("SELECT * FROM attempts WHERE run_id = ? ORDER BY id DESC LIMIT ?")
+      .all(runId, limit) as Record<string, unknown>[];
+    return rows.reverse().map(rowToAttempt);
   }
 
   // --- Verdicts ---
@@ -553,17 +555,16 @@ export class StageStore {
 
   // --- Debuggability ---
 
-  formatRunInspection(runId: string): string {
-    const run = this.getRun(runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
-    const attempts = this.listAttempts(runId);
+  formatRunInspection(run: RunRecord, attemptLimit?: number): string {
+    const attempts = this.listAttempts(run.id, attemptLimit);
     const lock = this.getLock(run.worktree);
     const lines: string[] = [
       `Run: ${run.id}`,
       `Status: ${run.status} (phase: ${run.phase}, nextStage: ${run.nextStage ?? "none"})`,
       `Worktree: ${run.worktree} (branch: ${run.branch} -> ${run.baseBranch})`,
       `Plan: ${run.planRel} (blob: ${run.planBlob.slice(0, 12)})`,
-      `HEAD: base ${run.baseSha.slice(0, 12)} -> current ${run.currentHead.slice(0, 12)}`,
+      `Base HEAD: ${run.baseSha}`,
+      `Checkpoint HEAD: ${run.currentHead}`,
       `Writers: ${run.writers.join(", ") || "none"}${run.simplifiedBy ? ` | Simplifier: ${run.simplifiedBy}` : ""}`,
       `Verifies: ${run.verifies} | Reviewed heads: ${run.reviewedHeads}`,
     ];
@@ -572,7 +573,7 @@ export class StageStore {
     if (run.outcome) lines.push(`Outcome: ${run.outcome}`);
     if (lock) lines.push(`Lock: ${lock.status} (run ${lock.runId}, pid ${lock.pid}${lock.detail ? `, ${lock.detail}` : ""})`);
 
-    lines.push("", `Attempts (${attempts.length}):`);
+    lines.push("", `${attemptLimit === undefined ? "Attempts" : "Recent attempts"} (${attempts.length}):`);
     for (const a of attempts) {
       const sec = (a.elapsedMs / 1000).toFixed(1);
       const headDiff = a.headAfter && a.headAfter !== a.headBefore

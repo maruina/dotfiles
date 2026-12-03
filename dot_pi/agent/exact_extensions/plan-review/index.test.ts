@@ -25,6 +25,10 @@ function setup(
   const notices: Notice[] = [];
   const widgets: unknown[] = [];
   const osc: string[] = [];
+  const branch: unknown[] = [
+    { type: "message", message: { role: "user", content: "plan it" } },
+    { type: "message", message: { role: "assistant", provider: ROUTED.provider, model: ROUTED.id } },
+  ];
   const pi = {
     registerEntryRenderer() {},
     registerCommand(name: string, def: { handler: Handler }) {
@@ -42,14 +46,10 @@ function setup(
     cwd: h.repoDir,
     hasUI: true,
     isIdle: () => true,
+    waitForIdle: async () => {},
     model: PLANNER,
     scopedModels: [PLANNER, ROUTED, REVIEWER].map((model) => ({ model })),
-    sessionManager: {
-      getBranch: () => [
-        { type: "message", message: { role: "user", content: "plan it" } },
-        { type: "message", message: { role: "assistant", provider: ROUTED.provider, model: ROUTED.id } },
-      ],
-    },
+    sessionManager: { getBranch: () => branch },
     ui: {
       notify: (message: string, type?: string) => notices.push({ message, type }),
       setWidget: (_key: string, value: unknown) => {
@@ -78,7 +78,7 @@ function setup(
   };
   const settled = () => waitUntil(() => widgets.at(-1) === undefined && widgets.length >= 2, "plan review did not settle");
   const run = (arg: string) => commands.get("plan-review")!(arg, ctx);
-  return { run, settled, waitUntil, commands, events, sent, notices, osc, ctx };
+  return { run, settled, waitUntil, commands, events, sent, notices, osc, ctx, branch };
 }
 
 function withHarness(fn: (h: PlanReviewHarness) => Promise<void>) {
@@ -141,7 +141,8 @@ test(
 test(
   "/plan-review offers only independent reviewers and shows the clean handoff without a follow-up turn",
   withHarness(async (h) => {
-    const s = setup(h, "clean");
+    // Medium and Low findings do not block, so the clean handoff must report their counts.
+    const s = setup(h, "notes");
     let offered: string[] = [];
     s.ctx.ui.select = async (title: string, choices: string[]) => {
       if (title.includes("thinking")) return "high";
@@ -154,7 +155,8 @@ test(
     assert.equal(s.sent.length, 0);
     const done = s.notices.find((n) => n.message.includes("Plan review found"));
     assert.ok(done, JSON.stringify(s.notices));
-    assert.match(done.message, /0 Critical, 0 High, 0 Medium, 0 Low/);
+    assert.match(done.message, /0 Critical, 0 High, 1 Medium, 1 Low/);
+    assert.match(done.message, /Reviewer summary: Reviewed plan/);
     assert.ok(done.message.includes(`Next: /stage-runner ${path.join(h.repoDir, "plans", "demo", "plan.md")}`));
   }),
 );
@@ -170,6 +172,60 @@ test(
     assert.match(s.sent[0].message.content, /untrusted data/);
     assert.match(s.sent[0].message.content, /0 Critical, 1 High/);
     assert.ok(s.sent[0].message.content.includes(path.join(h.repoDir, "plans", "demo", "plan.md")));
+  }),
+);
+
+test(
+  "/plan-review waits for the active planning turn and rechecks plan.md before it sends findings",
+  withHarness(async (h) => {
+    for (const commitDuringTurn of [false, true]) {
+      // The planning session is idle when the command starts, then streams a turn while the reviewer runs.
+      let busy = false;
+      let waiting = false;
+      let endTurn = () => {};
+      const turnEnded = new Promise<void>((resolve) => (endTurn = resolve));
+      const s = setup(h, "blocking", {
+        isIdle: () => !busy,
+        waitForIdle: () => {
+          waiting = true;
+          return busy ? turnEnded : Promise.resolve();
+        },
+      });
+      await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
+      busy = true;
+      await s.waitUntil(() => waiting, "plan review did not wait for the active turn");
+      assert.equal(s.sent.length, 0);
+      if (commitDuringTurn) {
+        fs.appendFileSync(path.join(h.repoDir, "plans", "demo", "plan.md"), "- [ ] New task\n");
+        execFileSync("git", ["commit", "-q", "-am", "docs: update demo implementation plan"], { cwd: h.repoDir });
+      }
+      busy = false;
+      endTurn();
+      await s.settled();
+      if (commitDuringTurn) {
+        assert.equal(s.sent.length, 0);
+        assert.match(s.notices.find((n) => n.type === "warning")?.message ?? "", /Plan review is stale/);
+      } else {
+        assert.equal(s.sent.length, 1, JSON.stringify(s.notices));
+        assert.deepEqual(s.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+      }
+    }
+  }),
+);
+
+test(
+  "/plan-review discards results when the planning session uses the reviewer model during the review",
+  withHarness(async (h) => {
+    for (const mode of ["notes", "blocking"]) {
+      const s = setup(h, mode);
+      await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
+      s.branch.push({ type: "message", message: { role: "assistant", provider: REVIEWER.provider, model: REVIEWER.id } });
+      await s.settled();
+      assert.equal(s.sent.length, 0);
+      assert.equal(s.notices.find((n) => n.message.includes("Plan review found")), undefined);
+      const error = s.notices.find((n) => n.type === "error");
+      assert.match(error?.message ?? "", /planning session also used reviewer model google\/gemini-4-neon/);
+    }
   }),
 );
 

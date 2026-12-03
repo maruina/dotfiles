@@ -172,7 +172,13 @@ export type PlanReviewOptions = {
   wallMs?: number;
 };
 
-export type PlanReviewResult = { runId: string; sessionFile: string; handoff: PlanReviewHandoff };
+export type PlanReviewResult = {
+  runId: string;
+  sessionFile: string;
+  handoff: PlanReviewHandoff;
+  /** Every model that the reviewer session recorded, so the parent can recheck independence later. */
+  reviewerModelIds: string[];
+};
 
 export async function runPlanReview(o: PlanReviewOptions): Promise<PlanReviewResult> {
   const { target } = o;
@@ -223,5 +229,5 @@ export async function runPlanReview(o: PlanReviewOptions): Promise<PlanReviewRes
   const saved = readSessionInfo(sessionDir, target.root, result.sessionId);
   const overlap = saved.models.filter((model) => o.excludedModelIds.includes(model));
   if (overlap.length) throw new Error(`Reviewer session used planning-session model ${overlap.join(", ")}`);
-  return { runId, sessionFile: saved.file, handoff: result.handoff };
+  return { runId, sessionFile: saved.file, handoff: result.handoff, reviewerModelIds: saved.models };
 }

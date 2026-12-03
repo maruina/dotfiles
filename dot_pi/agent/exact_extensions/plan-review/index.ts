@@ -49,6 +49,23 @@ export function planningModelIds(ctx: Pick<CommandContext, "model" | "sessionMan
   return [...ids];
 }
 
+/** Resolves when the planning session is idle; rejects when `signal` aborts first. */
+async function waitUntilIdle(ctx: CommandContext, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      ctx.waitForIdle(),
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensionOptions = {}): void {
   const entryType = "plan-review-progress";
   pi.registerEntryRenderer<string>(
@@ -140,7 +157,7 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
         const model = reviewer ?? (await selectModel(ctx, signal, "plan reviewer", excludedModelIds));
         if (!model) return undefined;
 
-        const { runId, handoff } = await runPlanReview({
+        const { runId, handoff, reviewerModelIds } = await runPlanReview({
           target,
           model,
           excludedModelIds,
@@ -158,17 +175,38 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
         });
         // Cancel or shutdown can arrive after the reviewer child exits; do not report or deliver then.
         signal.throwIfAborted();
+        // The planning session can use more models while the reviewer runs, so recheck independence
+        // against the current session immediately before each report or delivery.
+        const assertIndependent = () => {
+          const planning = planningModelIds(ctx);
+          const overlap = reviewerModelIds.filter((id) => planning.includes(id));
+          if (overlap.length) {
+            throw new Error(
+              `Plan review result discarded: the planning session also used reviewer model ${overlap.join(", ")}. Rerun /plan-review ${target.planPath} with another --reviewer`,
+            );
+          }
+        };
         const counts = summarizeFindings(handoff.findings);
         if (!handoff.findings.some(isBlocking)) {
+          assertIndependent();
           ctx.ui.notify(
             `Plan review found ${counts}. Reviewer summary: ${safeText(handoff.summary)}\nNext: /stage-runner ${target.planPath}`,
             "info",
           );
           return `Plan review clean: ${counts} (${runId})`;
         }
-        // The planning session can commit plan edits while the reviewer runs.
-        const currentBlob = await readPlanBlob(target.root, target.planRel, env);
-        signal.throwIfAborted();
+        // A queued follow-up is consumed only after the active turn, which can commit plan edits first.
+        // So wait until the session is idle, read the blob, and send only if the session is still idle.
+        // No await separates the last idle check from sendMessage, so the follow-up starts a new turn
+        // and cannot queue behind a turn that started after the blob check.
+        let currentBlob: string | undefined;
+        for (;;) {
+          await waitUntilIdle(ctx, signal);
+          currentBlob = await readPlanBlob(target.root, target.planRel, env);
+          signal.throwIfAborted();
+          if (ctx.isIdle()) break;
+        }
+        assertIndependent();
         if (currentBlob !== handoff.reviewedBlob) {
           ctx.ui.notify(
             `Plan review is stale: ${target.planRel} changed at HEAD after blob ${handoff.reviewedBlob}. Findings were not sent. Rerun /plan-review ${target.planPath}`,

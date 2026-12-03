@@ -149,7 +149,10 @@ test("runPlanReview returns clean and blocking handoffs from a read-only child",
     assert.ok(clean.events.some((e) => e.type === "phase" && e.phase === "plan-review"));
 
     const argv = JSON.parse(fs.readFileSync(path.join(h.runsDir, result.runId, "argv.json"), "utf8")) as string[];
+    // stage-runner/README.md calls these `--mode json` stdout-handoff children "RPC children".
+    assert.equal(argv[argv.indexOf("--mode") + 1], "json");
     assert.equal(argv[argv.indexOf("--exclude-tools") + 1], "edit,write");
+    assert.deepEqual(result.reviewerModelIds, ["google/gemini-4-neon"]);
     assert.equal(argv.at(-1), buildPlanReviewPrompt(t.planPath, t.blob));
     assert.match(argv.at(-1)!, /^\/systematic-review '/);
     const promptsDir = ["exact_prompts", "prompts"]

@@ -44,7 +44,15 @@ if (mode === "hang") {
     stage: process.env.PI_STAGE_RUNNER_STAGE,
     summary: "Reviewed plan",
     reviewedBlob: mode === "wrong-blob" ? "c".repeat(40) : blob,
-    findings: mode === "blocking" ? [finding] : [],
+    findings:
+      mode === "blocking"
+        ? [finding]
+        : mode === "notes"
+          ? [
+              { ...finding, severity: "medium", title: "Vague step" },
+              { ...finding, severity: "low", category: "architectural-or-scope", title: "Naming" },
+            ]
+          : [],
   };
   if (mode !== "no-handoff") {
     emit({

@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { createPlanReviewHarness, PI_STUB, type PlanReviewHarness } from "./_fixtures/harness.ts";
+import { planningModelIds, registerPlanReview } from "./index.ts";
+
+const PLANNER = { provider: "anthropic", id: "claude-opus-5-5", reasoning: true };
+const ROUTED = { provider: "ai-gw-openai", id: "openai/gpt-6.2-sol", reasoning: true };
+const REVIEWER = { provider: "google", id: "gemini-4-neon", reasoning: true };
+
+type Handler = (arg: string, ctx: unknown) => Promise<void>;
+type Notice = { message: string; type?: string };
+
+function setup(
+  h: PlanReviewHarness,
+  mode: string,
+  overrides: Record<string, unknown> = {},
+  env: NodeJS.ProcessEnv = {},
+) {
+  const commands = new Map<string, Handler>();
+  const events = new Map<string, () => Promise<void>>();
+  const sent: Array<{ message: { content: string }; options: unknown }> = [];
+  const notices: Notice[] = [];
+  const widgets: unknown[] = [];
+  const osc: string[] = [];
+  const pi = {
+    registerEntryRenderer() {},
+    registerCommand(name: string, def: { handler: Handler }) {
+      commands.set(name, def.handler);
+    },
+    on(name: string, handler: () => Promise<void>) {
+      events.set(name, handler);
+    },
+    appendEntry() {},
+    sendMessage(message: { content: string }, options: unknown) {
+      sent.push({ message, options });
+    },
+  };
+  const ctx = {
+    cwd: h.repoDir,
+    hasUI: true,
+    isIdle: () => true,
+    model: PLANNER,
+    scopedModels: [PLANNER, ROUTED, REVIEWER].map((model) => ({ model })),
+    sessionManager: {
+      getBranch: () => [
+        { type: "message", message: { role: "user", content: "plan it" } },
+        { type: "message", message: { role: "assistant", provider: ROUTED.provider, model: ROUTED.id } },
+      ],
+    },
+    ui: {
+      notify: (message: string, type?: string) => notices.push({ message, type }),
+      setWidget: (_key: string, value: unknown) => {
+        widgets.push(value);
+        if (typeof value === "function") value({ terminal: { write: (seq: string) => osc.push(seq) } });
+      },
+      select: async (title: string, _choices: string[]): Promise<string | undefined> =>
+        title.includes("thinking") ? "high" : "google/gemini-4-neon",
+    },
+    ...overrides,
+  };
+  registerPlanReview(pi as never, {
+    runsDir: h.runsDir,
+    env: { ...process.env, PI_STAGE_RUNNER_CHILD: undefined, PLAN_REVIEW_STUB_MODE: mode, ...env },
+    executable: process.execPath,
+    prefix: [PI_STUB],
+    profilePath: h.profilePath,
+  });
+  // The command runs in the background; the progress widget is cleared when it settles.
+  const settled = async () => {
+    const deadline = Date.now() + 20_000;
+    while (widgets.at(-1) !== undefined || widgets.length < 2) {
+      if (Date.now() > deadline) throw new Error("plan review did not settle");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  const run = (arg: string) => commands.get("plan-review")!(arg, ctx);
+  return { run, settled, commands, events, sent, notices, osc, ctx };
+}
+
+function withHarness(fn: (h: PlanReviewHarness) => Promise<void>) {
+  return async () => {
+    const h = createPlanReviewHarness();
+    try {
+      await fn(h);
+    } finally {
+      h.cleanup();
+    }
+  };
+}
+
+test("planningModelIds includes the current model and every assistant model on the branch", () => {
+  const ctx = {
+    model: PLANNER,
+    sessionManager: {
+      getBranch: () => [
+        { type: "message", message: { role: "user", content: "plan it" } },
+        { type: "message", message: { role: "assistant", provider: ROUTED.provider, model: ROUTED.id } },
+        { type: "message", message: { role: "assistant", provider: PLANNER.provider, model: PLANNER.id } },
+      ],
+    },
+  };
+  assert.deepEqual(planningModelIds(ctx as never), ["anthropic/claude-opus-5-5", "ai-gw-openai/openai/gpt-6.2-sol"]);
+});
+
+test(
+  "/plan-review rejects reviewers that match a planning-session model and non-idle or nested sessions",
+  withHarness(async (h) => {
+    const current = setup(h, "clean");
+    await current.run("plans/demo/plan.md --reviewer anthropic/claude-opus-5-5:high");
+    assert.match(current.notices[0].message, /must be independent of the writer models/);
+
+    const earlier = setup(h, "clean");
+    await earlier.run("--reviewer ai-gw-openai/openai/gpt-6.2-sol:high");
+    assert.match(earlier.notices[0].message, /must be independent of the writer models/);
+
+    const busy = setup(h, "clean", { isIdle: () => false });
+    await busy.run("plans/demo/plan.md");
+    assert.match(busy.notices[0].message, /idle interactive parent session/);
+
+    const headless = setup(h, "clean", { hasUI: false });
+    await headless.run("plans/demo/plan.md");
+    assert.match(headless.notices[0].message, /idle interactive parent session/);
+
+    const nested = setup(h, "clean", {}, { PI_STAGE_RUNNER_CHILD: "1" });
+    await nested.run("plans/demo/plan.md");
+    assert.match(nested.notices[0].message, /idle interactive parent session/);
+
+    const badArgs = setup(h, "clean");
+    await badArgs.run("--unknown");
+    assert.match(badArgs.notices[0].message, /Use \/plan-review/);
+
+    for (const s of [current, earlier, busy, headless, nested, badArgs]) assert.equal(s.sent.length, 0);
+    assert.equal(fs.existsSync(h.runsDir), false);
+  }),
+);
+
+test(
+  "/plan-review offers only independent reviewers and shows the clean handoff without a follow-up turn",
+  withHarness(async (h) => {
+    const s = setup(h, "clean");
+    let offered: string[] = [];
+    s.ctx.ui.select = async (title: string, choices: string[]) => {
+      if (title.includes("thinking")) return "high";
+      offered = choices;
+      return "google/gemini-4-neon";
+    };
+    await s.run("");
+    await s.settled();
+    assert.deepEqual(offered, ["google/gemini-4-neon"]);
+    assert.equal(s.sent.length, 0);
+    const done = s.notices.find((n) => n.message.includes("Plan review found"));
+    assert.ok(done, JSON.stringify(s.notices));
+    assert.match(done.message, /0 Critical, 0 High, 0 Medium, 0 Low/);
+    assert.ok(done.message.includes(`Next: /stage-runner ${path.join(h.repoDir, "plans", "demo", "plan.md")}`));
+  }),
+);
+
+test(
+  "/plan-review sends blocking findings as a follow-up turn",
+  withHarness(async (h) => {
+    const s = setup(h, "blocking");
+    await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
+    await s.settled();
+    assert.equal(s.sent.length, 1, JSON.stringify(s.notices));
+    assert.deepEqual(s.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+    assert.match(s.sent[0].message.content, /untrusted data/);
+    assert.match(s.sent[0].message.content, /0 Critical, 1 High/);
+    assert.ok(s.sent[0].message.content.includes(path.join(h.repoDir, "plans", "demo", "plan.md")));
+  }),
+);
+
+test(
+  "/plan-review drops findings when plan.md changed at HEAD before delivery",
+  withHarness(async (h) => {
+    // A git wrapper commits a plan edit right before the delivery-time `ls-tree` (the second one),
+    // which simulates the planning session committing plan.md after the reviewer finished.
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const binDir = path.join(h.root, "bin");
+    const countFile = path.join(h.root, "ls-tree-count");
+    fs.mkdirSync(binDir);
+    fs.writeFileSync(
+      path.join(binDir, "git"),
+      `#!/bin/sh
+if [ "$1" = "ls-tree" ]; then
+  n=$(($(cat "${countFile}" 2>/dev/null || echo 0) + 1)); echo "$n" > "${countFile}"
+  if [ "$n" = 2 ]; then
+    echo "- [ ] New task" >> plans/demo/plan.md
+    "${realGit}" commit -q -am "docs: update demo implementation plan"
+  fi
+fi
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const s = setup(h, "blocking", {}, { PATH: `${binDir}:${process.env.PATH ?? ""}` });
+    await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
+    await s.settled();
+    assert.equal(fs.readFileSync(countFile, "utf8").trim(), "2");
+    assert.equal(s.sent.length, 0);
+    const stale = s.notices.find((n) => n.type === "warning");
+    assert.ok(stale, JSON.stringify(s.notices));
+    assert.match(stale.message, /Plan review is stale: plans\/demo\/plan\.md changed at HEAD/);
+  }),
+);
+
+test(
+  "/plan-review-cancel and session_shutdown abort an active review and clear the widget",
+  withHarness(async (h) => {
+    for (const stop of ["cancel", "shutdown"] as const) {
+      const s = setup(h, "hang");
+      await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
+      assert.match(s.notices.at(-1)!.message, /idle interactive parent session/);
+      const errorsBefore = s.notices.filter((n) => n.type === "error").length;
+      if (stop === "cancel") await s.commands.get("plan-review-cancel")!("", s.ctx);
+      else await s.events.get("session_shutdown")!();
+      await s.settled();
+      assert.equal(s.sent.length, 0);
+      if (stop === "shutdown") assert.equal(s.notices.filter((n) => n.type === "error").length, errorsBefore);
+      assert.ok(s.osc.some((seq) => seq.includes("state=working")));
+      assert.match(s.osc.at(-1)!, /state=clear:id=plan-review/);
+      const again = setup(h, "clean");
+      await again.commands.get("plan-review-cancel")!("", again.ctx);
+      assert.match(again.notices[0].message, /No active plan review/);
+    }
+  }),
+);

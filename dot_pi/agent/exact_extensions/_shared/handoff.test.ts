@@ -102,6 +102,46 @@ test("validateHandoffPayload validates verify, startup-check, pr-draft, and arp-
   );
 });
 
+test("validateHandoffPayload validates plan-review reviewedBlob and findings", () => {
+  const finding = {
+    severity: "high",
+    category: "factual-or-structural",
+    title: "Wrong path",
+    evidence: "plan.md:12",
+    why: "Task edits a missing file",
+    suggestedFix: "Use _shared/handoff.ts",
+  };
+  const base = { schemaVersion: 1, stage: "plan-review", summary: "Reviewed", reviewedBlob: SHA };
+
+  assert.deepEqual(validateHandoffPayload({ ...base, findings: [] }, "plan-review").findings, []);
+  assert.equal(validateHandoffPayload({ ...base, findings: [finding] }, "plan-review").findings[0].severity, "high");
+
+  const invalid: Array<[string, Record<string, unknown>]> = [
+    ["missing reviewedBlob", { ...base, reviewedBlob: undefined, findings: [] }],
+    ["short reviewedBlob", { ...base, reviewedBlob: "abc123", findings: [] }],
+    ["missing findings", { ...base }],
+    ["invalid severity", { ...base, findings: [{ ...finding, severity: "blocker" }] }],
+    ["invalid category", { ...base, findings: [{ ...finding, category: "style" }] }],
+    ["blank title", { ...base, findings: [{ ...finding, title: " " }] }],
+    ["missing suggestedFix", { ...base, findings: [{ ...finding, suggestedFix: undefined }] }],
+  ];
+  for (const [label, payload] of invalid) {
+    assert.throws(() => validateHandoffPayload(payload, "plan-review"), /Invalid plan-review/, label);
+  }
+  assert.throws(
+    () => validateHandoffPayload({ ...base, summary: "", findings: [] }, "plan-review"),
+    /Invalid handoff header/,
+  );
+  assert.throws(
+    () =>
+      validateHandoffPayload(
+        { ...base, findings: [{ ...finding, evidence: "x".repeat(66_000) }] },
+        "plan-review",
+      ),
+    /Oversized handoff/,
+  );
+});
+
 test("stageRunnerHandoff registers submit_stage_handoff and returns validated details on stdout without writing files", async () => {
   const prev = process.env.PI_STAGE_RUNNER_STAGE;
   process.env.PI_STAGE_RUNNER_STAGE = "verify";

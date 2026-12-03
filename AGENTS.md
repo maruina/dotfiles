@@ -40,7 +40,7 @@ Declare Homebrew packages in `run_onchange_brew-install.sh.tmpl`. Do not install
 - Test tiers under `dot_pi/agent/` (via `exact_scripts/test-runner.mjs`):
   - `npm test`: fast unit, script, prompt, and skill checks; use during development and for routine changes.
   - `npm run typecheck`: TypeScript type check (`tsc -p tsconfig.json`); run after TypeScript edits.
-  - `npm run test:integration`: slow subprocess tests (`stage-runner/engine.test.ts`, `arp-review/runner.test.ts`, and `worktrunk/activity.test.ts`); run when touching those extensions or lifecycle contracts, and before final `/verify`.
+  - `npm run test:integration`: slow subprocess tests (`stage-runner/engine.test.ts`, `arp-review/runner.test.ts`, `plan-review/runner.test.ts`, `plan-review/index.test.ts`, and `worktrunk/activity.test.ts`); run when touching those extensions or lifecycle contracts, and before final `/verify`.
   - `npm run test:all`: runs `npm test`, `test:integration`, `typecheck`, and `test:smoke`; run before `/verify` and PR closeout.
 - Before `/verify` for changes under `dot_pi/agent/`, run `npm ci --ignore-scripts` in that directory. Keep dependencies until `npm test` and `npm run test:all` complete, then remove them.
 

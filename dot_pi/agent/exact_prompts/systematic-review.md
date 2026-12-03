@@ -13,6 +13,9 @@ Review the first path or PR URL (default: repository root); remaining text is co
 Keep the review itself read-only: report findings before touching anything. After the report, propose fixes under `## Fix findings` and apply only the ones the user confirms. For `design.md` or `plan.md`, commit only confirmed artifact fixes after validation; do not include pre-existing changes. Never apply chezmoi state, push, or post GitHub comments.
 </HARD-GATE>
 
+## Plan review child
+When the input contains `Run values for the /plan-review child`, keep repository files read-only. Skip `resolve-worktree` and `feature-worktree` because `/plan-review` resolves the worktree, pins the `plan.md` blob, and checks that the worktree and `HEAD` stay unchanged. Review the plan with the `### Plan review` focus. Call `submit_stage_handoff` with `summary`, `reviewedBlob` set to the expected blob from the run values, and `findings` (`[]` when none). Give each finding `severity` (`critical`, `high`, `medium`, or `low`), `category`, `title`, `evidence` (`file:line`), `why`, and `suggestedFix`. Set `category` to `factual-or-structural` when the fix is an unambiguous correction, such as a wrong path, command, type, or task order. Set it to `architectural-or-scope` when the fix changes the design, scope, or a product decision. Skip `## Fix findings` and `## Handoff`.
+
 ## Target resolution
 Load `skill-loader` first.
 

@@ -62,5 +62,5 @@ Review the plan as a skeptical implementer before committing: verify referenced 
 When `/systematic-review` findings or reviewer feedback disprove an initial approach and change the design or plan, record a learning candidate in the plan with `learning-candidates`.
 
 ## Handoff
-- After committing a durable plan, report its absolute path and offer `/systematic-review <absolute-path-to-plan.md>` (for non-trivial plans) or `/execute <absolute-path-to-plan.md>` / `/stage-runner <absolute-path-to-plan.md>` (for direct plans).
+- After committing a durable plan, report its absolute path and offer `/plan-review <absolute-path-to-plan.md>` (for non-trivial plans) or `/execute <absolute-path-to-plan.md>` / `/stage-runner <absolute-path-to-plan.md>` (for direct plans). `/plan-review` runs an independent headless `/systematic-review` and returns Critical and High findings to this session; use `/systematic-review` directly for a manual, code, PR, or design review.
 - For a chat-only plan, offer to implement or write `plan.md`.

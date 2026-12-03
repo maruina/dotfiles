@@ -13,6 +13,8 @@ const scriptsDir = existsSync(path.join(agentRoot, "exact_scripts")) ? "exact_sc
 const INTEGRATION_TESTS = new Set([
   path.join(extDir, "stage-runner", "engine.test.ts"),
   path.join(extDir, "arp-review", "runner.test.ts"),
+  path.join(extDir, "plan-review", "runner.test.ts"),
+  path.join(extDir, "plan-review", "index.test.ts"),
   path.join(extDir, "worktrunk", "activity.test.ts"),
 ]);
 

@@ -8,7 +8,8 @@ export type HandoffStage =
   | "verify"
   | "startup-check"
   | "pr-draft"
-  | "arp-fix";
+  | "arp-fix"
+  | "plan-review";
 
 export type WriterBlocker = {
   step: string;
@@ -51,13 +52,34 @@ export type ArpFixHandoff = {
   findings: ArpFixEntry[];
 };
 
+export const PLAN_REVIEW_SEVERITIES = ["critical", "high", "medium", "low"] as const;
+export const PLAN_REVIEW_CATEGORIES = ["factual-or-structural", "architectural-or-scope"] as const;
+
+export type PlanReviewFinding = {
+  severity: (typeof PLAN_REVIEW_SEVERITIES)[number];
+  category: (typeof PLAN_REVIEW_CATEGORIES)[number];
+  title: string;
+  evidence: string;
+  why: string;
+  suggestedFix: string;
+};
+
+export type PlanReviewHandoff = {
+  schemaVersion: 1;
+  stage: "plan-review";
+  summary: string;
+  reviewedBlob: string;
+  findings: PlanReviewFinding[];
+};
+
 export type HandoffPayload =
   | ExecuteHandoff
   | SimplifyHandoff
   | VerifyHandoff
   | StartupCheckHandoff
   | PrDraftHandoff
-  | ArpFixHandoff;
+  | ArpFixHandoff
+  | PlanReviewHandoff;
 
 export type HandoffPayloadFor<S extends HandoffStage> = Extract<HandoffPayload, { stage: S }>;
 
@@ -159,6 +181,22 @@ export function validateHandoffPayload<S extends HandoffStage>(raw: unknown, sta
       validateArpFixFindings(raw.findings);
       return raw as HandoffPayloadFor<S>;
     }
+    case "plan-review": {
+      if (
+        !isObjectId(raw.reviewedBlob) ||
+        !Array.isArray(raw.findings) ||
+        !raw.findings.every(
+          (finding) =>
+            isRecord(finding) &&
+            (PLAN_REVIEW_SEVERITIES as readonly unknown[]).includes(finding.severity) &&
+            (PLAN_REVIEW_CATEGORIES as readonly unknown[]).includes(finding.category) &&
+            (["title", "evidence", "why", "suggestedFix"] as const).every((k) => nonblank(finding[k])),
+        )
+      ) {
+        throw new Error("Invalid plan-review findings or reviewedBlob");
+      }
+      return raw as HandoffPayloadFor<S>;
+    }
   }
 }
 
@@ -220,6 +258,24 @@ const parametersByStage: Record<HandoffStage, TSchema> = {
           reason: Type.String(),
         }),
       ]),
+    ),
+  }),
+  "plan-review": Type.Object({
+    summary: summaryField,
+    reviewedBlob: Type.String({ description: "Git blob SHA of the reviewed plan.md (from the run values)." }),
+    findings: Type.Array(
+      Type.Object({
+        severity: Type.Union(PLAN_REVIEW_SEVERITIES.map((value) => Type.Literal(value))),
+        category: Type.Union(PLAN_REVIEW_CATEGORIES.map((value) => Type.Literal(value)), {
+          description:
+            '"factual-or-structural" for unambiguous corrections; "architectural-or-scope" for decisions that need the user.',
+        }),
+        title: Type.String(),
+        evidence: Type.String({ description: "file:line references or command output." }),
+        why: Type.String(),
+        suggestedFix: Type.String(),
+      }),
+      { description: "Review findings (empty array [] when none)." },
     ),
   }),
 };

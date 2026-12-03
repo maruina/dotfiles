@@ -13,7 +13,7 @@ const execFileAsync = promisify(execFile);
 export const PLAN_REVIEW_USAGE = "Use /plan-review [<plan-path>] [--reviewer <provider/model>:<thinking>]";
 
 export function formatCommandPath(filePath: string): string {
-  return /\s/.test(filePath) ? JSON.stringify(filePath) : filePath;
+  return /[\s'"\\]/.test(filePath) ? `"${filePath.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : filePath;
 }
 
 function tokenizeArgs(arg: string): string[] {
@@ -21,13 +21,26 @@ function tokenizeArgs(arg: string): string[] {
   let token = "";
   let quote = "";
   let started = false;
-  for (const char of arg) {
-    if (quote) {
-      if (char === quote) quote = "";
+  for (let i = 0; i < arg.length; i++) {
+    const char = arg[i];
+    if (quote === "'") {
+      if (char === "'") quote = "";
       else token += char;
+    } else if (quote === '"') {
+      if (char === '"') {
+        quote = "";
+      } else if (char === "\\" && i + 1 < arg.length && (arg[i + 1] === '"' || arg[i + 1] === "\\")) {
+        token += arg[++i];
+      } else {
+        token += char;
+      }
     } else if (char === '"' || char === "'") {
       quote = char;
       started = true;
+    } else if (char === "\\") {
+      if (i + 1 >= arg.length) throw new Error(PLAN_REVIEW_USAGE);
+      started = true;
+      token += arg[++i];
     } else if (/\s/.test(char)) {
       if (started) tokens.push(token);
       token = "";
@@ -75,9 +88,14 @@ function lifecycleGitScript(): string {
   return fs.existsSync(deployed) ? deployed : path.resolve(import.meta.dirname, "../../exact_scripts/lifecycle-git.mjs");
 }
 
-/** Returns the Git blob SHA of `planRel` at HEAD, or undefined when HEAD has no such file. */
-export async function readPlanBlob(root: string, planRel: string, env?: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const entry = await runGitAsync(root, ["ls-tree", "HEAD", "--", planRel], { env });
+/** Returns the Git blob SHA of `planRel` at `rev` (default HEAD), or undefined when absent. */
+export async function readPlanBlob(
+  root: string,
+  planRel: string,
+  env?: NodeJS.ProcessEnv,
+  rev = "HEAD",
+): Promise<string | undefined> {
+  const entry = await runGitAsync(root, ["ls-tree", rev, "--", planRel], { env });
   const match = /^\d+ blob ([0-9a-f]{40,64})\t/.exec(entry);
   return match?.[1];
 }
@@ -147,9 +165,9 @@ export async function resolvePlanTarget(o: {
   if (!(await git.isClean())) {
     throw new Error(`Worktree ${root} is dirty; commit or stash changes before /plan-review`);
   }
-  const blob = await readPlanBlob(root, planRel, o.env);
-  if (!blob) throw new Error(`${planRel} is not tracked at HEAD in ${root}; commit plan.md before /plan-review`);
   const head = await git.head();
+  const blob = await readPlanBlob(root, planRel, o.env, head);
+  if (!blob) throw new Error(`${planRel} is not tracked at HEAD in ${root}; commit plan.md before /plan-review`);
   return { root, planPath, planRel, head, blob };
 }
 

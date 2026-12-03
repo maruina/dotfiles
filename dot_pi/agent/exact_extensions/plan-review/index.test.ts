@@ -289,10 +289,6 @@ case "$*" in
     touch "$TEST_ROOT/status-sampled"
     ;;
   "ls-tree HEAD -- plans/demo/plan.md")
-    if [ ! -f "$TEST_ROOT/target-resolved" ]; then
-      touch "$TEST_ROOT/target-resolved"
-      exec "$REAL_GIT" "$@"
-    fi
     blob=$("$REAL_GIT" "$@")
     i=0
     while [ ! -f "$TEST_ROOT/status-sampled" ] && [ "$i" -lt 100 ]; do

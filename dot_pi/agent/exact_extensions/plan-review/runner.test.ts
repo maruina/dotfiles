@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +9,7 @@ import { createPlanReviewHarness as createHarness, git, PI_STUB, type PlanReview
 import {
   buildFollowupMessage,
   buildPlanReviewPrompt,
+  formatCommandPath,
   parsePlanReviewArgs,
   resolvePlanTarget,
   runPlanReview,
@@ -67,11 +69,27 @@ test("parsePlanReviewArgs accepts path and --reviewer forms and rejects invalid 
       reviewer: "google/gemini-4-neon:high",
     },
   );
+  for (const candidate of [
+    "/tmp/plain/plans/demo/plan.md",
+    "/tmp/my repo/plans/demo/plan.md",
+    "/tmp/o'brien/plans/demo/plan.md",
+    '/tmp/quote"dir/plans/demo/plan.md',
+    '/tmp/my "quoted" o\'brien\\repo/plans/demo/plan.md',
+  ]) {
+    const formatted = formatCommandPath(candidate);
+    assert.deepEqual(parsePlanReviewArgs(formatted), { planPath: candidate }, candidate);
+    assert.deepEqual(
+      parsePlanReviewArgs(`${formatted} --reviewer google/gemini-4-neon:high`),
+      { planPath: candidate, reviewer: "google/gemini-4-neon:high" },
+      candidate,
+    );
+  }
   for (const bad of [
     "--unknown",
     "a/plan.md b/plan.md",
     '""',
     '"/tmp/my repo/plans/demo/plan.md',
+    "/tmp/trailing\\",
     "--reviewer",
     "--reviewer=",
     "--reviewer google/gemini-4-neon",
@@ -79,6 +97,39 @@ test("parsePlanReviewArgs accepts path and --reviewer forms and rejects invalid 
     "--reviewer --unknown",
   ]) {
     assert.throws(() => parsePlanReviewArgs(bad), /Use \/plan-review/, bad);
+  }
+});
+
+test("resolvePlanTarget pins blob from the captured HEAD commit even if HEAD moves before ls-tree", async () => {
+  const h = createHarness();
+  try {
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const binDir = path.join(h.root, "bin-head-race");
+    const marker = path.join(h.root, "committed");
+    fs.mkdirSync(binDir);
+    fs.writeFileSync(
+      path.join(binDir, "git"),
+      `#!/bin/sh
+if [ "$1" = "ls-tree" ] && [ ! -f "${marker}" ]; then
+  touch "${marker}"
+  echo "- [ ] Concurrent edit" >> plans/demo/plan.md
+  "${realGit}" commit -q -am "docs: concurrent plan commit"
+fi
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const resolved = await resolvePlanTarget({
+      cwd: h.repoDir,
+      planPath: "plans/demo/plan.md",
+      choose: async () => assert.fail("choose must not run"),
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    });
+    assert.ok(resolved);
+    assert.equal(resolved.blob, git(h.repoDir, "rev-parse", `${resolved.head}:${resolved.planRel}`));
+    assert.notEqual(resolved.head, git(h.repoDir, "rev-parse", "HEAD"));
+  } finally {
+    h.cleanup();
   }
 });
 

@@ -41,8 +41,8 @@ Each lifecycle prompt is the source of truth for its stage.
 ## Dynamic Context
 A hidden `user-context` extension injects current repository, branch, pull request, Jira key (work profile), worktree, and Rex session context when the session runs in a Rex terminal with `rex` available. Treat it as a hint; follow explicit user instructions and repository guidance first. The extension names the Rex session once from Pi's startup directory and applies deterministic Rex task labels automatically in an interactive Rex session.
 
-## Session Tags
-Sessions can carry user-assigned tags, set with `/tag cla,controllers`. To answer questions about sessions by tag, load the deferred tool `search_sessions_by_tags` through `tool_search`, then search the returned session files with `rg` or `read`.
+## Session Search
+When the user refers to a previous session or needs past session context, query the local Trajectory SQLite cache with `trajectory_schema` and `trajectory_query` (`sessions`, `turns`, `turns_fts` FTS5 over `input_prompt` and `agent_response`, `tool_calls`, and `tool_call_search` FTS5 over tool inputs and outputs). Fall back to reading raw session JSONL files under `~/.pi/agent/sessions/` when Trajectory is unavailable.
 
 ## Tool Use
 - Use `gh` for GitHub operations.

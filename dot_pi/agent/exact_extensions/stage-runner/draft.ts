@@ -84,7 +84,7 @@ export async function preparePrDraft(params: {
     handoffStage: "pr-draft",
     sessionDir: path.join(params.draftDir, "sessions"),
     extensions: stageChildExtensions(params.env ?? process.env, "pr-draft", params.profilePath),
-    tools: ["read"],
+    tools: ["read", "submit_stage_handoff"],
     noSkills: true,
     noPromptTemplates: true,
     noContextFiles: true,

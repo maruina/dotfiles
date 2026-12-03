@@ -231,6 +231,10 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
     }
     payload = { schemaVersion: 1, stage: "verify", summary: "Verified all criteria", status: "VERIFIED", findings: [] };
   } else if (stage === "pr-draft") {
+    const toolsIdx = args.indexOf("--tools");
+    if (toolsIdx !== -1 && !args[toolsIdx + 1]?.split(",").includes("submit_stage_handoff")) {
+      throw new Error("--tools allowlist omitted submit_stage_handoff");
+    }
     payload = { schemaVersion: 1, stage: "pr-draft", summary: "Drafted PR", title: "feat: demo", body: "## Summary\\nDemo PR" };
   } else if (stage === "arp-fix") {
     fs.appendFileSync(path.join(cwd, "hello.txt"), "arp-fixed\\n");

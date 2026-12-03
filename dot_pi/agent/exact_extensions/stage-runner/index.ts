@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { VERSION, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text, type Terminal } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { ArpOperatorError } from "../_shared/arp.ts";
 import { createGit } from "../_shared/git.ts";
 import { qualifiedId } from "../_shared/model.ts";
@@ -23,7 +24,7 @@ import {
 import { formatDoctorReport, runDoctor } from "./doctor.ts";
 import { inspectResume, resumePlan, runPlan } from "./engine.ts";
 import { extractPlanWriters } from "./plan.ts";
-import { StageStore, type ResumableStage, type StageModels } from "./store.ts";
+import { RUN_ID_PATTERN, StageStore, type ResumableStage, type StageModels } from "./store.ts";
 
 type StageOverrides = Partial<Record<ResumableStage, string>>;
 
@@ -366,24 +367,62 @@ export default function stageRunner(pi: ExtensionAPI): void {
     },
   });
 
+  async function inspectRun(runId?: string, signal?: AbortSignal, attemptLimit?: number): Promise<string> {
+    if (runId !== undefined && !RUN_ID_PATTERN.test(runId)) throw new Error("Expected one generated run ID");
+    if (!fs.statSync(dbPath, { throwIfNoEntry: false })) {
+      if (runId) throw new Error(`Run not found: ${runId}`);
+      return "No stage-runner runs recorded yet.";
+    }
+    const store = new StageStore(dbPath, { readOnly: true });
+    let run;
+    let report;
+    try {
+      run = runId ? store.getRun(runId) : store.getLatestRun();
+      if (!run) {
+        if (runId) throw new Error(`Run not found: ${runId}`);
+        return "No stage-runner runs recorded yet.";
+      }
+      report = store.formatRunInspection(run, attemptLimit);
+    } finally {
+      store.close();
+    }
+    try {
+      const worktree = await fs.promises.realpath(run.worktree);
+      const output = await createGit(worktree).run(["rev-parse", "--show-toplevel", "HEAD"], { signal });
+      const [, topLevel, head] = /^(.*)\n([a-f0-9]{40}|[a-f0-9]{64})$/s.exec(output) ?? [];
+      if (topLevel !== worktree || !head) throw new Error("Recorded path is not the root of a Git worktree with a HEAD");
+      return `${report}\n\nLive worktree HEAD: ${head}${head === run.currentHead ? "" : " (differs from checkpoint)"}`;
+    } catch (error) {
+      signal?.throwIfAborted();
+      return `${report}\n\nLive worktree HEAD: unavailable (${safeText(error, 300)})`;
+    }
+  }
+
   pi.registerCommand("stage-runner-inspect", {
     description: "Inspect a stage-runner run timeline, attempts, errors, and session commands (/stage-runner-inspect [run-id])",
     handler: async (arg, ctx) => {
-      const store = new StageStore(dbPath);
       try {
-        const id = arg.trim() || store.getLatestRun()?.id;
-        if (!id) {
-          ctx.ui.notify("No stage-runner runs recorded yet.", "info");
-          return;
-        }
-        ctx.ui.notify(store.formatRunInspection(id), "info");
+        ctx.ui.notify(await inspectRun(arg.trim() || undefined), "info");
       } catch (error) {
         ctx.ui.notify(safeText(error, 1024), "error");
-      } finally {
-        store.close();
       }
     },
   });
+
+  if (process.env.PI_STAGE_RUNNER_CHILD !== "1") {
+    pi.registerTool({
+      name: "stage_runner_inspect",
+      label: "Inspect Stage Runner",
+      description: "Read a Stage Runner run's status, lock, recent attempts and errors, and compare its saved checkpoint with live worktree HEAD. Defaults to the latest run. Does not resume the run.",
+      promptSnippet: "Inspect a Stage Runner run and diagnose checkpoint mismatches",
+      parameters: Type.Object({ run_id: Type.Optional(Type.String({ pattern: RUN_ID_PATTERN.source })) }),
+      async execute(_toolCallId, { run_id }, signal) {
+        // deliberate: The tool returns only the last 20 attempts. Use /stage-runner-inspect for the full history.
+        const report = await inspectRun(run_id, signal, 20);
+        return { content: [{ type: "text", text: report }], details: undefined };
+      },
+    });
+  }
 
   pi.registerCommand("stage-runner-cancel", {
     description: "Stop the current stage runner and preserve its work",

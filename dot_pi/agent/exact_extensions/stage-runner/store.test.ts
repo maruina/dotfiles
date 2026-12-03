@@ -83,7 +83,9 @@ test("StageStore persists runs, attempts, verdicts, events, inspection, and casc
     store.appendEvent(runId, "stage_accepted", { stage: "execute", head: SHA2 });
     store.updateRun(runId, { status: "completed", nextStage: null, currentHead: SHA2, outcome: "VERIFIED" });
 
-    const inspection = store.formatRunInspection(runId);
+    const completed = store.getRun(runId);
+    assert.ok(completed);
+    const inspection = store.formatRunInspection(completed);
     assert.match(inspection, /Status: completed/);
     assert.match(inspection, /pi --session '\/tmp\/sessions\/sess-1\.jsonl'/);
     assert.match(inspection, /Slice 1 done/);

@@ -31,7 +31,15 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function createHarness(options?: { profile?: "personal" | "work"; owner?: string; login?: string; mismatchPrHead?: boolean }) {
+const STACK_BASE = "maruina/parent";
+
+function createHarness(options?: {
+  profile?: "personal" | "work";
+  owner?: string;
+  login?: string;
+  mismatchPrHead?: boolean;
+  stacked?: boolean;
+}) {
   const profile = options?.profile ?? "personal";
   const owner = options?.owner ?? "maruina";
   const login = options?.login ?? (profile === "work" && owner === "ddoghq" ? "matteo-ruina_ddog" : "maruina");
@@ -39,12 +47,14 @@ function createHarness(options?: { profile?: "personal" | "work"; owner?: string
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sr-engine-"));
   const remoteDir = path.join(root, "origin.git");
-  const repoDir = path.join(root, "repo");
+  const launchDir = path.join(root, "repo");
+  let repoDir = launchDir;
   const binDir = path.join(root, "bin");
   const dbPath = path.join(root, "stage-runner.db");
   const runsDir = path.join(root, "runs");
   const profilePath = path.join(root, "profile.json");
   const stateFile = path.join(root, "stub-state.json");
+  const writesFile = path.join(root, "remote-writes");
 
   fs.mkdirSync(remoteDir, { recursive: true });
   fs.mkdirSync(repoDir, { recursive: true });
@@ -65,7 +75,21 @@ function createHarness(options?: { profile?: "personal" | "work"; owner?: string
   git(repoDir, "update-ref", "refs/remotes/origin/main", git(repoDir, "rev-parse", "HEAD"));
   git(repoDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
 
-  git(repoDir, "checkout", "-b", "maruina/demo");
+  let parentCommit: string | undefined;
+  let parentTip: string | undefined;
+  if (options?.stacked) {
+    git(launchDir, "checkout", "-b", STACK_BASE);
+    git(launchDir, "commit", "--allow-empty", "-m", "feat: parent");
+    parentCommit = git(launchDir, "rev-parse", "HEAD");
+    repoDir = path.join(root, "feature");
+    git(launchDir, "worktree", "add", "-b", "maruina/demo", repoDir);
+    git(launchDir, "commit", "--allow-empty", "-m", "feat: advance parent only");
+    parentTip = git(launchDir, "rev-parse", "HEAD");
+    git(launchDir, "push", remoteDir, STACK_BASE);
+    git(launchDir, "checkout", "main");
+  } else {
+    git(repoDir, "checkout", "-b", "maruina/demo");
+  }
   const planPath = path.join(repoDir, "plans", "demo", "plan.md");
   fs.mkdirSync(path.dirname(planPath), { recursive: true });
   fs.writeFileSync(planPath, PLAN_TEXT);
@@ -86,6 +110,7 @@ for arg in "$@"; do
       exec git-upload-pack ${JSON.stringify(remoteDir)}
       ;;
     git-receive-pack*)
+      echo push >> ${JSON.stringify(writesFile)}
       exec git-receive-pack ${JSON.stringify(remoteDir)}
       ;;
   esac
@@ -132,14 +157,18 @@ if (args[0] === "auth" && args[1] === "status") {
       url: ${JSON.stringify(`https://github.com/${repoSlug}/pull/7`)},
       headRefOid: head,
       headRefName: "maruina/demo",
-      baseRefName: "main",
+      baseRefName: state.prBase ?? "main",
       headRepository: { name: "demo" },
       headRepositoryOwner: { login: ${JSON.stringify(owner)} },
       isCrossRepository: false,
     }]));
   }
 } else if (args[0] === "pr" && args[1] === "create") {
+  const baseIndex = args.indexOf("--base");
+  if (baseIndex === -1) throw new Error("Missing --base in gh pr create");
   state.prCreated = true;
+  state.prBase = args[baseIndex + 1];
+  fs.appendFileSync(${JSON.stringify(writesFile)}, "pr create\\n");
   fs.writeFileSync(stateFile, JSON.stringify(state));
   console.log(${JSON.stringify(`https://github.com/${repoSlug}/pull/7`)});
 } else {
@@ -193,7 +222,13 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
   const planFile = path.join(cwd, "plans/demo/plan.md");
   let payload;
 
-  if (stage === "execute") {
+  if (stage === "startup-check") {
+    const revParse = (ref) => execFileSync("git", ["rev-parse", ref], { cwd, encoding: "utf8" }).trim();
+    payload = {
+      schemaVersion: 1, stage, summary: "Plan still fits", head: revParse("HEAD"),
+      planBlob: revParse("HEAD:plans/demo/plan.md"), status: "fits",
+    };
+  } else if (stage === "execute") {
     const text = fs.readFileSync(planFile, "utf8");
     if (mode === "execute-no-handoff") {
       // Exit cleanly without calling submit_stage_handoff so engine enters recovery.
@@ -226,6 +261,10 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
   } else if (stage === "simplify") {
     payload = { schemaVersion: 1, stage: "simplify", summary: "No simplification needed", status: "success" };
   } else if (stage === "verify") {
+    const baseline = process.env.PI_STUB_EXPECTED_BASELINE;
+    if (baseline && !args.some(arg => arg.includes("Feature baseline " + baseline + ";"))) {
+      throw new Error("Verifier did not receive the expected feature baseline");
+    }
     if (mode === "verify-mutates") {
       fs.writeFileSync(path.join(cwd, "dirty.txt"), "oops\\n");
     }
@@ -272,6 +311,11 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
   return {
     root,
     remoteDir,
+    launchDir: fs.realpathSync(launchDir),
+    parentCommit,
+    parentTip,
+    stateFile,
+    writesFile,
     repoDir: fs.realpathSync(repoDir),
     planPath: fs.realpathSync(planPath),
     dbPath,
@@ -311,6 +355,8 @@ test("runPlan executes 2 slices, simplifies, verifies, publishes draft PR, and r
       const run = store.getRun(runId);
       assert.equal(run?.status, "completed");
       assert.equal(run?.prUrl, "https://github.com/maruina/demo/pull/7");
+      assert.equal(run?.baseBranch, "main");
+      assert.equal(JSON.parse(fs.readFileSync(h.stateFile, "utf8")).prBase, "main");
       assert.equal(store.getLock(h.repoDir), undefined);
       const attempts = store.listAttempts(runId);
       assert.deepEqual(
@@ -964,6 +1010,139 @@ test("continueFromPlan continues from slice 2 after plan.md was edited mid-run, 
     } finally {
       store.close();
     }
+  } finally {
+    h.cleanup();
+  }
+});
+
+function stackedOptions(h: ReturnType<typeof createHarness>) {
+  return {
+    cwd: h.launchDir,
+    dbPath: h.dbPath,
+    runsDir: h.runsDir,
+    models: MODELS,
+    profilePath: h.profilePath,
+    executable: process.execPath,
+    prefix: [h.piBin],
+    env: { ...h.env, PI_STUB_EXPECTED_BASELINE: h.parentCommit },
+    signal: AbortSignal.timeout(30_000),
+    confirm: async (decision: string) => {
+      assert.match(decision, /maruina\/demo into maruina\/parent/);
+      assert.ok(!fs.existsSync(h.writesFile));
+      return true;
+    },
+    onEvent: (_event: EngineEvent) => {},
+  };
+}
+
+for (const interrupted of [false, true]) {
+  test(interrupted ? "resume keeps the stacked base and original verification baseline" :
+    "stacked --continue from main verifies and publishes into the selected parent", async () => {
+    const h = createHarness({ stacked: true });
+    try {
+      const launchHead = git(h.launchDir, "rev-parse", "HEAD");
+      const originalHead = git(h.repoDir, "rev-parse", "HEAD");
+      fs.writeFileSync(h.planPath, PLAN_TEXT.replaceAll("- [ ] ", "- [x] "));
+      git(h.repoDir, "commit", "-am", "feat: finish slices");
+      const candidate = git(h.repoDir, "rev-parse", "HEAD");
+      git(h.repoDir, "push", h.remoteDir, "maruina/demo");
+
+      const opts = stackedOptions(h);
+      const start = { ...opts, plan: h.planPath, baseBranch: STACK_BASE, continueFromPlan: true };
+      let runId: string;
+      if (interrupted) {
+        const stop = new AbortController();
+        await assert.rejects(runPlan({
+          ...start,
+          signal: AbortSignal.any([opts.signal, stop.signal]),
+          onEvent: (event) => {
+            if (event.type === "checkpoint") stop.abort(new Error("Test interruption"));
+          },
+        }), /Test interruption/);
+        assert.ok(!fs.existsSync(h.writesFile));
+        const store = new StageStore(h.dbPath);
+        const checkpoint = store.getLatestRun(h.repoDir)!;
+        store.close();
+        assert.equal(checkpoint.nextStage, "verify");
+        assert.equal(checkpoint.baseBranch, STACK_BASE);
+        assert.equal(checkpoint.pinnedBase, h.parentTip);
+        runId = await resumePlan({ ...opts, runId: checkpoint.id });
+      } else {
+        runId = await runPlan(start);
+      }
+
+      const store = new StageStore(h.dbPath);
+      try {
+        const run = store.getRun(runId)!;
+        assert.equal(run.status, "completed");
+        assert.equal(run.baseBranch, STACK_BASE);
+        assert.equal(run.baseSha, h.parentCommit);
+        assert.equal(run.pinnedBase, h.parentTip);
+        assert.equal(run.currentHead, candidate);
+      } finally {
+        store.close();
+      }
+      assert.notEqual(h.parentCommit, launchHead);
+      assert.notEqual(h.parentCommit, h.parentTip);
+      assert.notEqual(h.parentCommit, originalHead);
+      assert.equal(git(h.launchDir, "branch", "--show-current"), "main");
+      assert.equal(git(h.launchDir, "rev-parse", "HEAD"), launchHead);
+      assert.equal(git(h.repoDir, "branch", "--show-current"), "maruina/demo");
+      assert.equal(git(h.remoteDir, "rev-parse", "refs/heads/maruina/demo"), candidate);
+      assert.equal(JSON.parse(fs.readFileSync(h.stateFile, "utf8")).prBase, STACK_BASE);
+      assert.equal(fs.readFileSync(h.writesFile, "utf8"), "push\npr create\n");
+    } finally {
+      h.cleanup();
+    }
+  });
+}
+
+test("stacked startup rebases onto the selected parent and reuses the matching PR", async () => {
+  const h = createHarness({ stacked: true });
+  try {
+    git(h.repoDir, "push", h.remoteDir, "maruina/demo");
+    fs.writeFileSync(h.stateFile, JSON.stringify({ prCreated: true, prBase: STACK_BASE }));
+    const opts = stackedOptions(h);
+    const runId = await runPlan({
+      ...opts,
+      env: { ...h.env, PI_STUB_EXPECTED_BASELINE: h.parentTip },
+      plan: h.planPath,
+      baseBranch: STACK_BASE,
+      confirm: async (decision) => {
+        assert.match(decision, /force-push maruina\/demo with a lease/);
+        return opts.confirm(decision);
+      },
+    });
+    const store = new StageStore(h.dbPath);
+    try {
+      const run = store.getRun(runId)!;
+      assert.equal(run.baseSha, h.parentTip);
+      assert.equal(store.listAttempts(runId)[0]?.stage, "startup-check");
+      assert.equal(git(h.remoteDir, "rev-parse", "refs/heads/maruina/demo"), run.currentHead);
+      assert.equal(git(h.repoDir, "merge-base", run.currentHead, STACK_BASE), h.parentTip);
+    } finally {
+      store.close();
+    }
+    assert.equal(fs.readFileSync(h.writesFile, "utf8"), "push\npush\n");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("stacked startup rejects a missing base, the feature branch, and an existing PR into main before writes", async () => {
+  const h = createHarness({ stacked: true });
+  try {
+    git(h.repoDir, "push", h.remoteDir, "maruina/demo");
+    fs.writeFileSync(h.stateFile, JSON.stringify({ prCreated: true, prBase: "main" }));
+    const opts = {
+      ...stackedOptions(h),
+      plan: h.planPath,
+      confirm: async () => assert.fail("Invalid base must be rejected before confirmation"),
+    };
+    await assert.rejects(runPlan({ ...opts, baseBranch: "maruina/missing" }), /Cannot pin remote base refs\/heads\/maruina\/missing/);
+    await assert.rejects(runPlan({ ...opts, baseBranch: "maruina/demo" }), /must differ from the feature branch/);
+    await assert.rejects(runPlan({ ...opts, baseBranch: STACK_BASE }), /PR base main differs from selected base maruina\/parent/);
+    assert.ok(!fs.existsSync(h.writesFile));
   } finally {
     h.cleanup();
   }

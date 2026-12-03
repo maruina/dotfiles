@@ -64,6 +64,7 @@ export function createPublisher(
   profilePath: string | undefined,
   inheritedEnv: NodeJS.ProcessEnv,
   signal: AbortSignal,
+  baseBranch?: string,
 ) {
   const profile = getProfile(inheritedEnv, profilePath);
   const env: NodeJS.ProcessEnv = { ...scrubbedGhEnv(inheritedEnv), GIT_TERMINAL_PROMPT: "0" };
@@ -174,9 +175,17 @@ export function createPublisher(
       fork?: boolean;
       default_branch?: string;
     };
-    const base = repoInfo.default_branch ?? "";
-    if (repoInfo.full_name !== repo || repoInfo.fork !== false || !base || isDefaultBranch(branch, base)) {
+    const defaultBranch = repoInfo.default_branch ?? "";
+    if (repoInfo.full_name !== repo || repoInfo.fork !== false || !defaultBranch || isDefaultBranch(branch, defaultBranch)) {
       throw new Error("Unexpected publication repository or branch");
+    }
+
+    const base = baseBranch ?? defaultBranch;
+    if (base === branch) throw new Error("GitHub PR base must differ from the feature branch");
+    if (baseBranch !== undefined) {
+      if (!base || base === "@" || base.startsWith("-")) throw new Error("Invalid GitHub PR base branch");
+      await command("git", ["check-ref-format", `refs/heads/${base}`], gitEnv);
+      await readBaseTip(base);
     }
 
     const rules = JSON.parse(await gh("api", `repos/${repo}/rules/branches/${encodeURIComponent(branch)}`)) as unknown;
@@ -222,11 +231,13 @@ export function createPublisher(
         pr.isCrossRepository !== false ||
         `${pr.headRepositoryOwner?.login}/${pr.headRepository?.name}` !== repo ||
         pr.headRefName !== branch ||
-        pr.baseRefName !== base ||
         !Number.isSafeInteger(pr.number) ||
         pr.url !== `https://github.com/${repo}/pull/${pr.number}`
       ) {
         throw new Error("Conflicting PR target");
+      }
+      if (pr.baseRefName !== base) {
+        throw new Error(`Conflicting PR target: PR base ${pr.baseRefName} differs from selected base ${base}`);
       }
       return pr;
     };
@@ -245,10 +256,15 @@ export function createPublisher(
     return { target, gh, lookup, remote, remoteHead };
   }
 
+  async function readBaseTip(branch: string): Promise<string> {
+    const ref = `refs/heads/${branch}`;
+    const [sha, name] = (await command("git", ["ls-remote", "--heads", "origin", ref], gitEnv)).split("\t");
+    if (!isFullSha(sha) || name !== ref) throw new Error(`Cannot pin remote base ${ref}`);
+    return sha;
+  }
+
   async function pinBase(baseBranch: string): Promise<string> {
-    const ref = `refs/heads/${baseBranch}`;
-    const [baseSha, name] = (await command("git", ["ls-remote", "--heads", "origin", ref], gitEnv)).split("\t");
-    if (!isFullSha(baseSha) || name !== ref) throw new Error(`Cannot pin remote base ${ref}`);
+    const baseSha = await readBaseTip(baseBranch);
     await command(
       "git",
       ["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance", "origin", baseSha],

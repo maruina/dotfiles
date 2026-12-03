@@ -33,6 +33,19 @@ test("parsePlanCommandArgs parses quoted paths and stage model flags", () => {
   );
 });
 
+test("parsePlanCommandArgs accepts --base with an absolute worktree path and --continue, but not on resume", () => {
+  const usage = "/stage-runner <plan-path> [--base <branch>] [--continue]";
+  const options = { allowContinue: true, allowBase: true };
+  const plan = "/worktrees/demo feature/plans/demo/plan.md";
+  const parsed = parsePlanCommandArgs(`"${plan}" --continue --base maruina/parent`, usage, options);
+  assert.equal(parsed.target, plan);
+  assert.equal(parsed.baseBranch, "maruina/parent");
+  assert.equal(parsed.continueFromPlan, true);
+  assert.throws(() => parsePlanCommandArgs(`"${plan}" --base --continue`, usage, options), /Missing value for --base/);
+  assert.throws(() => parsePlanCommandArgs(`"${plan}" --base one --base two`, usage, options), /Duplicate flag: --base/);
+  assert.throws(() => parsePlanCommandArgs("run-id --base parent", "/stage-runner-resume <run-id>"), /Unknown flag: --base/);
+});
+
 test("trackPublishedPr emits pr-status:track from typed published event without string scraping", () => {
   const emitted: Array<{ event: string; payload: unknown }> = [];
   const fakePi = {

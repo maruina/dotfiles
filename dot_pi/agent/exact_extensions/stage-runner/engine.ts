@@ -49,6 +49,7 @@ export type EngineOptions = {
   runsDir: string;
   models: StageModels;
   continueFromPlan?: boolean;
+  baseBranch?: string;
   signal: AbortSignal;
   onEvent: (event: EngineEvent) => void;
   confirm: (target: string, signal: AbortSignal) => Promise<boolean>;
@@ -66,7 +67,7 @@ export type EngineOptions = {
   wallMs?: number;
 };
 
-export type ResumeOptions = Omit<EngineOptions, "plan"> & { runId: string };
+export type ResumeOptions = Omit<EngineOptions, "plan" | "baseBranch" | "continueFromPlan"> & { runId: string };
 
 type PendingArpFix = {
   head: string;
@@ -942,7 +943,8 @@ export async function inspectResume(params: {
 }
 
 export async function runPlan(options: EngineOptions): Promise<string> {
-  return executeEngine(options);
+  const plan = path.resolve(options.cwd, options.plan);
+  return executeEngine({ ...options, cwd: path.dirname(plan), plan });
 }
 
 export async function resumePlan(options: ResumeOptions): Promise<string> {
@@ -1023,17 +1025,16 @@ async function executeEngine(
     store.acquireLock(cwd, runId);
     lockAcquired = true;
 
-    const publisher = createPublisher(cwd, options.profilePath, env, options.signal);
+    const selectedBase = resume ? resume.baseBranch : options.baseBranch;
+    const publisher = createPublisher(cwd, options.profilePath, env, options.signal, selectedBase);
     const { target, remoteHead } = await publisher.inspect();
-    if (target.branch !== branch || target.base !== defaultBranch) {
-      throw new Error("GitHub target differs from local branch or base");
+    if (target.branch !== branch || target.base !== (selectedBase ?? defaultBranch)) {
+      throw new Error("GitHub target differs from the feature branch or expected base");
     }
 
-    let pinnedBase: string | null = null;
-    if (!resume) {
-      pinnedBase = await publisher.pinBase(target.base);
-    }
-    const needsRebase = !options.continueFromPlan && pinnedBase !== null && !(await git.isAncestor(pinnedBase, originalHead));
+    const pinnedBase = resume ? resume.pinnedBase : await publisher.pinBase(target.base);
+    const needsRebase = !resume && !options.continueFromPlan && pinnedBase !== null &&
+      !(await git.isAncestor(pinnedBase, originalHead));
     if (needsRebase && remoteHead !== "absent" && !(await git.isAncestor(remoteHead, originalHead))) {
       throw new Error(`Startup rebase stopped: remote-only commits at ${remoteHead}; no remote write`);
     }
@@ -1043,7 +1044,7 @@ async function executeEngine(
 
     const baseSha = resume
       ? resume.baseSha
-      : options.continueFromPlan && pinnedBase
+      : (options.continueFromPlan || options.baseBranch !== undefined) && pinnedBase
         ? await git.mergeBase(pinnedBase, originalHead)
         : originalHead;
 
@@ -1062,6 +1063,7 @@ async function executeEngine(
       (needsRebase && remoteHead !== "absent"
         ? `If the rebase rewrites the remote head, force-push ${branch} with a lease on ${remoteHead} before slice 1. Cancellation does not undo the push. `
         : "") +
+      (pinnedBase && (resume || options.continueFromPlan) ? `Pinned ${target.base} at ${pinnedBase}. ` : "") +
       `Verify independently, then push the verified commit to ${target.url} (${target.branch} into ${target.base}) as ${target.login} and ` +
       `${target.pr ? "reuse " + target.pr : "create a draft PR"}. Profile: ${target.profile}.` +
       (target.review
@@ -1169,7 +1171,10 @@ async function executeEngine(
         onMessage: ctx.message,
         onUncertain: ctx.markUncertain,
       });
-      run = store.updateRun(runId, { baseSha: rebased, currentHead: rebased });
+      run = store.updateRun(runId, {
+        baseSha: options.baseBranch === undefined ? rebased : pinnedBase,
+        currentHead: rebased,
+      });
     }
 
     let stage: ResumableStage | null = startStage;

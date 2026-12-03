@@ -165,6 +165,23 @@ test("resolvePlanTarget pins the HEAD blob and rejects dirty, untracked, and non
   }
 });
 
+test("resolvePlanTarget rejects a committed plan.md symlink to a tracked non-plan file", async () => {
+  const h = createHarness();
+  try {
+    fs.writeFileSync(path.join(h.repoDir, "README.md"), "# Not a plan\n");
+    fs.mkdirSync(path.join(h.repoDir, "plans", "link"));
+    fs.symlinkSync(path.join("..", "..", "README.md"), path.join(h.repoDir, "plans", "link", "plan.md"));
+    git(h.repoDir, "add", ".");
+    git(h.repoDir, "commit", "-qm", "link plan");
+    await assert.rejects(
+      resolvePlanTarget({ cwd: h.repoDir, planPath: "plans/link/plan.md", choose: async () => assert.fail("choose must not run") }),
+      /Expected an existing plan\.md regular file/,
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
 test("resolvePlanTarget discovers the branch plan, asks when ambiguous, and fails when none exist", async () => {
   const h = createHarness();
   try {

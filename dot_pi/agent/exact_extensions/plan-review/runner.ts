@@ -155,8 +155,9 @@ export async function resolvePlanTarget(o: {
   }
   o.signal?.throwIfAborted();
 
-  if (path.basename(planPath) !== "plan.md" || !fs.existsSync(planPath)) {
-    throw new Error(`Expected an existing plan.md: ${planPath}`);
+  // lstat rejects a symlink named plan.md, because its target can be any tracked file that the follow-up edits.
+  if (path.basename(planPath) !== "plan.md" || !fs.lstatSync(planPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Expected an existing plan.md regular file: ${planPath}`);
   }
   planPath = fs.realpathSync(planPath);
   const root = fs.realpathSync(await createGit(path.dirname(planPath), o.env).topLevel());

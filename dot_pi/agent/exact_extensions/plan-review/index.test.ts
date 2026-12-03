@@ -178,7 +178,7 @@ test(
 test(
   "/plan-review waits for the active planning turn and rechecks plan.md before it sends findings",
   withHarness(async (h) => {
-    for (const commitDuringTurn of [false, true]) {
+    for (const changeDuringTurn of ["unchanged", "edited", "committed"] as const) {
       // The planning session is idle when the command starts, then streams a turn while the reviewer runs.
       let busy = false;
       let waiting = false;
@@ -195,16 +195,21 @@ test(
       busy = true;
       await s.waitUntil(() => waiting, "plan review did not wait for the active turn");
       assert.equal(s.sent.length, 0);
-      if (commitDuringTurn) {
+      if (changeDuringTurn === "edited") {
+        fs.appendFileSync(path.join(h.repoDir, "plans", "demo", "plan.md"), "- [ ] Uncommitted task\n");
+      } else if (changeDuringTurn === "committed") {
         fs.appendFileSync(path.join(h.repoDir, "plans", "demo", "plan.md"), "- [ ] New task\n");
         execFileSync("git", ["commit", "-q", "-am", "docs: update demo implementation plan"], { cwd: h.repoDir });
       }
       busy = false;
       endTurn();
       await s.settled();
-      if (commitDuringTurn) {
+      if (changeDuringTurn !== "unchanged") {
         assert.equal(s.sent.length, 0);
         assert.match(s.notices.find((n) => n.type === "warning")?.message ?? "", /Plan review is stale/);
+        if (changeDuringTurn === "edited") {
+          execFileSync("git", ["checkout", "-q", "--", "plans/demo/plan.md"], { cwd: h.repoDir });
+        }
       } else {
         assert.equal(s.sent.length, 1, JSON.stringify(s.notices));
         assert.deepEqual(s.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });

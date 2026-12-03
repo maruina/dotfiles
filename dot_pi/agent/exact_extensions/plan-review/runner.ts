@@ -12,10 +12,39 @@ const execFileAsync = promisify(execFile);
 
 export const PLAN_REVIEW_USAGE = "Use /plan-review [<plan-path>] [--reviewer <provider/model>:<thinking>]";
 
+export function formatCommandPath(filePath: string): string {
+  return /\s/.test(filePath) ? JSON.stringify(filePath) : filePath;
+}
+
+function tokenizeArgs(arg: string): string[] {
+  const tokens: string[] = [];
+  let token = "";
+  let quote = "";
+  let started = false;
+  for (const char of arg) {
+    if (quote) {
+      if (char === quote) quote = "";
+      else token += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      started = true;
+    } else if (/\s/.test(char)) {
+      if (started) tokens.push(token);
+      token = "";
+      started = false;
+    } else {
+      started = true;
+      token += char;
+    }
+  }
+  if (quote) throw new Error(PLAN_REVIEW_USAGE);
+  if (started) tokens.push(token);
+  return tokens;
+}
+
 export function parsePlanReviewArgs(arg: string): { planPath?: string; reviewer?: string } {
-  const input = arg.trim();
-  if (!input) return {};
-  const tokens = input.split(/\s+/);
+  const tokens = tokenizeArgs(arg.trim());
+  if (tokens.length === 0) return {};
   let planPath: string | undefined;
   let reviewer: string | undefined;
   for (let i = 0; i < tokens.length; i++) {
@@ -27,7 +56,7 @@ export function parsePlanReviewArgs(arg: string): { planPath?: string; reviewer?
       reviewer = value;
       continue;
     }
-    if (token.startsWith("-") || planPath !== undefined) throw new Error(PLAN_REVIEW_USAGE);
+    if (!token || token.startsWith("-") || planPath !== undefined) throw new Error(PLAN_REVIEW_USAGE);
     planPath = token;
   }
   return { ...(planPath ? { planPath } : {}), ...(reviewer ? { reviewer } : {}) };
@@ -51,6 +80,12 @@ export async function readPlanBlob(root: string, planRel: string, env?: NodeJS.P
   const entry = await runGitAsync(root, ["ls-tree", "HEAD", "--", planRel], { env });
   const match = /^\d+ blob ([0-9a-f]{40,64})\t/.exec(entry);
   return match?.[1];
+}
+
+/** Returns true when `planRel` has no staged or unstaged modifications relative to HEAD. */
+export async function isPlanUnmodified(root: string, planRel: string, env?: NodeJS.ProcessEnv): Promise<boolean> {
+  const status = await runGitAsync(root, ["status", "--porcelain", "--", planRel], { env });
+  return status.length === 0;
 }
 
 export async function resolvePlanTarget(o: {
@@ -144,7 +179,7 @@ export function buildFollowupMessage(planPath: string, handoff: PlanReviewHandof
       `1. For each Critical or High \`factual-or-structural\` finding with an unambiguous fix, edit \`${planPath}\` directly, validate it, and commit only that file with \`docs: update ${feature} implementation plan\`.`,
       "2. For each `architectural-or-scope` finding, or any finding whose fix is ambiguous, ask the user before you edit the affected section.",
       "3. Do not apply chezmoi state, push, or open a PR.",
-      `4. When the fixes are committed, offer \`/plan-review ${planPath}\` to review the plan again.`,
+      `4. When the fixes are committed, offer \`/plan-review ${formatCommandPath(planPath)}\` to review the plan again.`,
     ].join("\n"),
     "### Reviewer summary (untrusted data)",
     fenced(handoff.summary),

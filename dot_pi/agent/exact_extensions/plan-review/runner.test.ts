@@ -57,9 +57,21 @@ test("parsePlanReviewArgs accepts path and --reviewer forms and rejects invalid 
     planPath: "plans/a/plan.md",
     reviewer: "google/gemini-4-neon:high",
   });
+  assert.deepEqual(parsePlanReviewArgs('"/tmp/my repo/plans/demo/plan.md"'), {
+    planPath: "/tmp/my repo/plans/demo/plan.md",
+  });
+  assert.deepEqual(
+    parsePlanReviewArgs("'/tmp/my repo/plans/demo/plan.md' --reviewer google/gemini-4-neon:high"),
+    {
+      planPath: "/tmp/my repo/plans/demo/plan.md",
+      reviewer: "google/gemini-4-neon:high",
+    },
+  );
   for (const bad of [
     "--unknown",
     "a/plan.md b/plan.md",
+    '""',
+    '"/tmp/my repo/plans/demo/plan.md',
     "--reviewer",
     "--reviewer=",
     "--reviewer google/gemini-4-neon",

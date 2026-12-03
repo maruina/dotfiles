@@ -15,7 +15,9 @@ import {
 } from "../_shared/stage-ui.ts";
 import {
   buildFollowupMessage,
+  formatCommandPath,
   isBlocking,
+  isPlanUnmodified,
   parsePlanReviewArgs,
   PLAN_REVIEW_USAGE,
   readPlanBlob,
@@ -182,7 +184,7 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
           const overlap = reviewerModelIds.filter((id) => planning.includes(id));
           if (overlap.length) {
             throw new Error(
-              `Plan review result discarded: the planning session also used reviewer model ${overlap.join(", ")}. Rerun /plan-review ${target.planPath} with another --reviewer`,
+              `Plan review result discarded: the planning session also used reviewer model ${overlap.join(", ")}. Rerun /plan-review ${formatCommandPath(target.planPath)} with another --reviewer`,
             );
           }
         };
@@ -190,26 +192,31 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
         if (!handoff.findings.some(isBlocking)) {
           assertIndependent();
           ctx.ui.notify(
-            `Plan review found ${counts}. Reviewer summary: ${safeText(handoff.summary)}\nNext: /stage-runner ${target.planPath}`,
+            `Plan review found ${counts}. Reviewer summary: ${safeText(handoff.summary)}\nNext: /stage-runner ${formatCommandPath(target.planPath)}`,
             "info",
           );
           return `Plan review clean: ${counts} (${runId})`;
         }
-        // A queued follow-up is consumed only after the active turn, which can commit plan edits first.
-        // So wait until the session is idle, read the blob, and send only if the session is still idle.
-        // No await separates the last idle check from sendMessage, so the follow-up starts a new turn
-        // and cannot queue behind a turn that started after the blob check.
+        // A queued follow-up is consumed only after the active turn, which can edit or commit plan.md first.
+        // Wait until the session is idle, check both HEAD blob and pending index/worktree edits, and send
+        // only if the session is still idle. No await separates the last idle check from sendMessage, so
+        // the follow-up starts a new turn and cannot queue behind a turn that started after the check.
         let currentBlob: string | undefined;
+        let planUnmodified = false;
         for (;;) {
           await waitUntilIdle(ctx, signal);
-          currentBlob = await readPlanBlob(target.root, target.planRel, env);
+          [currentBlob, planUnmodified] = await Promise.all([
+            readPlanBlob(target.root, target.planRel, env),
+            isPlanUnmodified(target.root, target.planRel, env),
+          ]);
           signal.throwIfAborted();
           if (ctx.isIdle()) break;
         }
         assertIndependent();
-        if (currentBlob !== handoff.reviewedBlob) {
+        if (currentBlob !== handoff.reviewedBlob || !planUnmodified) {
+          const reason = currentBlob !== handoff.reviewedBlob ? "changed at HEAD" : "has uncommitted changes";
           ctx.ui.notify(
-            `Plan review is stale: ${target.planRel} changed at HEAD after blob ${handoff.reviewedBlob}. Findings were not sent. Rerun /plan-review ${target.planPath}`,
+            `Plan review is stale: ${target.planRel} ${reason} after blob ${handoff.reviewedBlob}. Findings were not sent. Rerun /plan-review ${formatCommandPath(target.planPath)}`,
             "warning",
           );
           return `Plan review stale: ${counts} (${runId})`;

@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text, type Terminal } from "@earendil-works/pi-tui";
 import { createGit } from "../_shared/git.ts";
@@ -135,9 +136,10 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
       const controller = new AbortController();
       const { signal } = controller;
       active = controller;
+      let completionDetails = "";
       const display = phaseDisplay(
         (lines) => ctx.ui.setWidget(entryType, lines),
-        (summary) => pi.appendEntry(entryType, summary),
+        (summary) => pi.appendEntry(entryType, summary + completionDetails),
         (message) => ctx.ui.notify(message, "info"),
       );
 
@@ -220,11 +222,15 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
           return `Plan review stale: ${counts} (${runId})`;
         }
         if (!blocking) {
-          ctx.ui.notify(
-            `Plan review found ${counts}. Reviewer summary: ${safeText(handoff.summary)}\nNext: /stage-runner ${formatCommandPath(target.planPath)}`,
-            "info",
-          );
-          return `Plan review clean: ${counts} (${runId})`;
+          const summary = stripVTControlCharacters(handoff.summary)
+            .split(/\r\n?|\n/u)
+            .map((line) => sanitizeControlChars(line))
+            .join("\n")
+            .trim();
+          const chars = Array.from(summary);
+          const preview = chars.length > 500 ? `${chars.slice(0, 499).join("").trimEnd()}…` : summary;
+          completionDetails = `\n\nReviewer summary:\n${preview}\n\nNext:\n/stage-runner ${formatCommandPath(target.planPath)}`;
+          return `No blocking findings: ${counts} (${runId})`;
         }
         pi.sendMessage(
           {

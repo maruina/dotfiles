@@ -42,7 +42,10 @@ if (mode === "hang") {
   const payload = {
     schemaVersion: 1,
     stage: process.env.PI_STAGE_RUNNER_STAGE,
-    summary: "Reviewed plan",
+    summary:
+      mode === "notes"
+        ? `Reviewed plan — no blockers.\r\n\r\n- Checked FTS5.\n- Checked \x1b[31mSQLite\x1b[0m.\n${"x".repeat(500)}`
+        : "Reviewed plan",
     reviewedBlob: mode === "wrong-blob" ? "c".repeat(40) : blob,
     findings:
       mode === "blocking"

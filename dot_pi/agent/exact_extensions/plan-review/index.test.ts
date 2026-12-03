@@ -23,6 +23,7 @@ function setup(
   const events = new Map<string, () => Promise<void>>();
   const sent: Array<{ message: { content: string }; options: unknown }> = [];
   const notices: Notice[] = [];
+  const entries: string[] = [];
   const widgets: unknown[] = [];
   const osc: string[] = [];
   const branch: unknown[] = [
@@ -37,7 +38,9 @@ function setup(
     on(name: string, handler: () => Promise<void>) {
       events.set(name, handler);
     },
-    appendEntry() {},
+    appendEntry(_type: string, data: string) {
+      entries.push(data);
+    },
     sendMessage(message: { content: string }, options: unknown) {
       sent.push({ message, options });
     },
@@ -78,7 +81,7 @@ function setup(
   };
   const settled = () => waitUntil(() => widgets.at(-1) === undefined && widgets.length >= 2, "plan review did not settle");
   const run = (arg: string) => commands.get("plan-review")!(arg, ctx);
-  return { run, settled, waitUntil, commands, events, sent, notices, osc, ctx, branch };
+  return { run, settled, waitUntil, commands, events, sent, notices, entries, osc, ctx, branch };
 }
 
 function withHarness(fn: (h: PlanReviewHarness) => Promise<void>) {
@@ -153,11 +156,17 @@ test(
     await s.settled();
     assert.deepEqual(offered, ["google/gemini-4-neon"]);
     assert.equal(s.sent.length, 0);
-    const done = s.notices.find((n) => n.message.includes("Plan review found"));
-    assert.ok(done, JSON.stringify(s.notices));
-    assert.match(done.message, /0 Critical, 0 High, 1 Medium, 1 Low/);
-    assert.match(done.message, /Reviewer summary: Reviewed plan/);
-    assert.ok(done.message.includes(`Next: /stage-runner ${path.join(h.repoDir, "plans", "demo", "plan.md")}`));
+    assert.equal(s.notices.length, 0);
+    assert.equal(s.entries.length, 2);
+    assert.match(s.entries[0], /^Run started: run-/u);
+    const [heading, ...details] = s.entries[1].split("\n\n");
+    assert.match(heading, /^No blocking findings: 0 Critical, 0 High, 1 Medium, 1 Low \(run-.+\) \| Reviewing plan \d+:\d+$/u);
+    const summaryStart = "Reviewed plan — no blockers.\n\n- Checked FTS5.\n- Checked SQLite.\n";
+    assert.equal(
+      details.join("\n\n"),
+      `Reviewer summary:\n${summaryStart}${"x".repeat(499 - summaryStart.length)}…\n\n` +
+        `Next:\n/stage-runner ${path.join(h.repoDir, "plans", "demo", "plan.md")}`,
+    );
   }),
 );
 
@@ -227,7 +236,7 @@ test(
       s.branch.push({ type: "message", message: { role: "assistant", provider: REVIEWER.provider, model: REVIEWER.id } });
       await s.settled();
       assert.equal(s.sent.length, 0);
-      assert.equal(s.notices.find((n) => n.message.includes("Plan review found")), undefined);
+      assert.ok(s.entries.every((entry) => !entry.includes("/stage-runner ")));
       const error = s.notices.find((n) => n.type === "error");
       assert.match(error?.message ?? "", /planning session also used reviewer model google\/gemini-4-neon/);
     }
@@ -326,7 +335,7 @@ esac
           ? /Plan review is stale: .*Findings were not sent/
           : /Plan review is stale: .*The clean result does not apply/,
       );
-      assert.equal(s.notices.find((n) => n.message.includes("Plan review found")), undefined);
+      assert.ok(s.entries.every((entry) => !entry.includes("/stage-runner ")));
     }),
   );
 }

@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text, type Terminal } from "@earendil-works/pi-tui";
+import { createGit } from "../_shared/git.ts";
 import { qualifiedId } from "../_shared/model.ts";
 import type { ModelChoice } from "../_shared/pi-child.ts";
 import {
@@ -20,6 +21,7 @@ import {
   isPlanUnmodified,
   parsePlanReviewArgs,
   PLAN_REVIEW_USAGE,
+  planDeliveryStaleReason,
   readPlanBlob,
   resolvePlanTarget,
   runPlanReview,
@@ -198,23 +200,25 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
           return `Plan review clean: ${counts} (${runId})`;
         }
         // A queued follow-up is consumed only after the active turn, which can edit or commit plan.md first.
-        // Wait until the session is idle, check both HEAD blob and pending index/worktree edits, and send
-        // only if the session is still idle. No await separates the last idle check from sendMessage, so
-        // the follow-up starts a new turn and cannot queue behind a turn that started after the check.
-        let currentBlob: string | undefined;
-        let planUnmodified = false;
+        // Wait until Pi is idle. If a turn starts during the async reads, wait and check again.
+        const git = createGit(target.root, env);
+        let reason: string | undefined;
         for (;;) {
           await waitUntilIdle(ctx, signal);
-          [currentBlob, planUnmodified] = await Promise.all([
+          const sampledHead = await git.run(["rev-parse", "HEAD"], { signal });
+          const [currentBlob, planUnmodified] = await Promise.all([
             readPlanBlob(target.root, target.planRel, env),
             isPlanUnmodified(target.root, target.planRel, env),
           ]);
           signal.throwIfAborted();
-          if (ctx.isIdle()) break;
+          if (!ctx.isIdle()) continue;
+          assertIndependent();
+          if (currentBlob !== handoff.reviewedBlob) reason = "changed at HEAD";
+          else if (!planUnmodified) reason = "has uncommitted changes";
+          else reason = planDeliveryStaleReason(target, sampledHead, env);
+          break;
         }
-        assertIndependent();
-        if (currentBlob !== handoff.reviewedBlob || !planUnmodified) {
-          const reason = currentBlob !== handoff.reviewedBlob ? "changed at HEAD" : "has uncommitted changes";
+        if (reason) {
           ctx.ui.notify(
             `Plan review is stale: ${target.planRel} ${reason} after blob ${handoff.reviewedBlob}. Findings were not sent. Rerun /plan-review ${formatCommandPath(target.planPath)}`,
             "warning",

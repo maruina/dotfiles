@@ -268,6 +268,65 @@ exec "${realGit}" "$@"
   }),
 );
 
+for (const change of ["committed", "staged", "unstaged"] as const) {
+  test(
+    `/plan-review drops findings when plan.md changes (${change}) after both delivery reads sample Git`,
+    withHarness(async (h) => {
+      const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+      const binDir = path.join(h.root, "bin");
+      fs.mkdirSync(binDir);
+      // Return the old blob only after status has sampled the clean plan and the change has landed.
+      fs.writeFileSync(
+        path.join(binDir, "git"),
+        `#!/bin/sh
+set -eu
+case "$*" in
+  "status --porcelain -- plans/demo/plan.md")
+    status=$("$REAL_GIT" "$@")
+    test -z "$status"
+    touch "$TEST_ROOT/status-sampled"
+    ;;
+  "ls-tree HEAD -- plans/demo/plan.md")
+    if [ ! -f "$TEST_ROOT/target-resolved" ]; then
+      touch "$TEST_ROOT/target-resolved"
+      exec "$REAL_GIT" "$@"
+    fi
+    blob=$("$REAL_GIT" "$@")
+    i=0
+    while [ ! -f "$TEST_ROOT/status-sampled" ] && [ "$i" -lt 100 ]; do
+      sleep 0.02
+      i=$((i + 1))
+    done
+    test -f "$TEST_ROOT/status-sampled"
+    printf '%s\\n' '- [ ] New task' >> plans/demo/plan.md
+    case "$PLAN_CHANGE" in
+      committed) "$REAL_GIT" commit -q -am 'docs: update demo implementation plan' ;;
+      staged) "$REAL_GIT" add -- plans/demo/plan.md ;;
+    esac
+    touch "$TEST_ROOT/plan-changed"
+    printf '%s\\n' "$blob"
+    ;;
+  *) exec "$REAL_GIT" "$@" ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      const s = setup(h, "blocking", {}, {
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        REAL_GIT: realGit,
+        TEST_ROOT: h.root,
+        PLAN_CHANGE: change,
+      });
+      await s.run("plans/demo/plan.md --reviewer google/gemini-4-neon:high");
+      await s.settled();
+      assert.ok(fs.existsSync(path.join(h.root, "plan-changed")), JSON.stringify(s.notices));
+      assert.equal(s.sent.length, 0);
+      const stale = s.notices.find((n) => n.type === "warning");
+      assert.match(stale?.message ?? "", /Plan review is stale: .*Findings were not sent/);
+    }),
+  );
+}
+
 test(
   "/plan-review-cancel and session_shutdown during the delivery-time blob read send no follow-up",
   withHarness(async (h) => {

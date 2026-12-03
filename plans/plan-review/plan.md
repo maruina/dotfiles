@@ -18,6 +18,7 @@
 - `dot_pi/agent/exact_extensions/_shared/stage-ui.ts` (add `"plan-review"` to `Phase`, `PHASE_PROGRESS`, and `phaseLabel`).
 - `dot_pi/agent/exact_extensions/plan-review/runner.ts` and `runner.test.ts` (new).
 - `dot_pi/agent/exact_extensions/plan-review/index.ts` and `index.test.ts` (new).
+- `dot_pi/agent/exact_prompts/systematic-review.md` (`/plan-review` child mode that returns findings through `submit_stage_handoff`).
 - `dot_pi/agent/exact_prompts/plan.md`, `dot_pi/agent/AGENTS.md`, `dot_pi/agent/exact_extensions/stage-runner/README.md`, and `dot_pi/agent/exact_scripts/lifecycle-prompts.test.mjs`.
 
 ## Observable Acceptance Criteria
@@ -27,6 +28,7 @@
 - `[local]` `runPlanReview` runs a headless RPC child with `excludeTools: ["edit", "write"]` and `handoffStage: "plan-review"`, verifies post-run worktree cleanliness, unchanged `HEAD`, matching `reviewedBlob`, and session provenance excluding the planning model; any violation fails without injecting a follow-up turn.
 - `[local]` When the reviewer returns 0 Critical and 0 High findings, `/plan-review` displays the review summary (including Medium/Low counts) and the `/stage-runner <abs-plan-path>` handoff without calling `pi.sendMessage`.
 - `[local]` When the reviewer returns at least one Critical or High finding, `/plan-review` calls `pi.sendMessage(..., { triggerTurn: true })` containing the structured findings, the `plan.md` path, and explicit instructions to commit only unambiguous `factual-or-structural` fixes and escalate `architectural-or-scope` decisions to the user.
+- `[local]` `lifecycle-prompts.test.mjs` fails when `systematic-review.md` does not reference `submit_stage_handoff` for the `/plan-review` child mode.
 - `[local]` `/plan-review-cancel` and `session_shutdown` abort an in-flight review cleanly and clear the UI widget and Rex activity indicator.
 - `[local]` `npm run test:all` passes inside `dot_pi/agent/` (including `typecheck` and `test:smoke` with zero extension issues).
 
@@ -42,6 +44,7 @@
 - [ ] Create `dot_pi/agent/exact_extensions/plan-review/runner.ts` exporting `parsePlanReviewArgs`, `resolvePlanTarget`, `buildPlanReviewPrompt`, `buildFollowupMessage`, and `runPlanReview`.
 - [ ] Implement `resolvePlanTarget` to accept an explicit path or discover `**/plans/*/plan.md` via `lifecycle-git.mjs resolve --glob` when omitted, and verify the owning worktree is clean and `plan.md` is tracked at `HEAD` with its exact Git blob SHA (`rev-parse HEAD:<relPath>`).
 - [ ] Implement `runPlanReview` using `_shared/pi-child.ts` (`runChild`) with `handoffStage: "plan-review"`, `excludeTools: ["edit", "write"]`, private `0700` session directory under `~/.pi/agent/plan-review/runs/<run-id>/sessions`, and post-run checks for clean worktree, unchanged `HEAD`, `handoff.reviewedBlob === expectedBlob`, and `readSessionInfo` provenance rejecting `excludedModelId`.
+- [ ] Implement `buildPlanReviewPrompt` to send `/systematic-review <plan-path>` followed by the run values only: the plan path and the expected `reviewedBlob`. The handoff contract lives in `systematic-review.md` (Task 4), not in this prompt.
 - [ ] Implement `buildFollowupMessage` to format Critical and High findings (grouped or tagged with `category`, `evidence`, `why`, and `suggestedFix`) plus Medium/Low notes, instructing the active session to apply and commit unambiguous `factual-or-structural` fixes to `plan.md` directly and to escalate `architectural-or-scope` decisions to the user before editing those sections.
 - [ ] Add focused tests in `dot_pi/agent/exact_extensions/plan-review/runner.test.ts` using a temporary Git repository and fake `pi` executable covering argument parsing, target validation, clean review, blocking review, dirty/mutated post-run rejection, `reviewedBlob` mismatch, provenance mismatch, missing handoff, and `AbortSignal` cancellation.
 
@@ -52,6 +55,8 @@
 - [ ] Add focused tests in `dot_pi/agent/exact_extensions/plan-review/index.test.ts` covering model-independence rejection, clean review (no `sendMessage` call), blocking review (`sendMessage` called with `{ triggerTurn: true }`), and cancellation.
 
 ### Task 4: Update prompts, documentation, and lifecycle prompt tests
+- [ ] Add a `/plan-review` child paragraph to `dot_pi/agent/exact_prompts/systematic-review.md`, matching the `/stage-runner` paragraph in `verify.md`: keep repository files read-only; call `submit_stage_handoff` with `summary`, `reviewedBlob`, and `findings` (each with `severity`, `category` set to `factual-or-structural` or `architectural-or-scope`, `title`, `evidence`, `why`, and `suggestedFix`; `[]` when none); skip `## Fix findings` and the manual `## Handoff`.
+- [ ] Add `systematic-review.md` to the `stage-runner contract hooks match lifecycle prompts` test in `dot_pi/agent/exact_scripts/lifecycle-prompts.test.mjs` so that it must reference `submit_stage_handoff`. Apply that test's `resolve-worktree` skip assertion to `systematic-review.md` only if the new paragraph also skips `resolve-worktree`.
 - [ ] Update `dot_pi/agent/exact_prompts/plan.md` `## Handoff` to offer `/plan-review <absolute-path-to-plan.md>` for non-trivial committed plans (keeping `/systematic-review` for manual/code/PR/design reviews).
 - [ ] Update `dot_pi/agent/AGENTS.md` (`## Lifecycle`) and `dot_pi/agent/exact_extensions/stage-runner/README.md` (workflow separation and module diagram) to document `/plan-review` and `plan-review/`.
 - [ ] Add an assertion in `dot_pi/agent/exact_scripts/lifecycle-prompts.test.mjs` verifying `plan.md` references `/plan-review`.

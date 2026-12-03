@@ -4,11 +4,15 @@ Run a committed `plan.md` autonomously through execution, simplification, indepe
 Standalone PR review lives in the separate `arp-review/` extension (`/arp-review`). Independent review of a committed `plan.md` lives in the separate `plan-review/` extension (`/plan-review`).
 
 ## Commands
-- `/stage-runner <plan-path> [--continue] [--execute <m>] [--simplify <m>] [--verify <m>]` — execute a committed plan, simplify once, verify independently, and publish the verified commit. Add `--continue` when continuing from a clean completed slice boundary (for example after editing `plan.md` mid-run or completing earlier slices manually); it pins the updated `plan.md`, computes the full feature baseline from `merge-base(origin/<default-branch>, HEAD)`, and preserves prior writer provenance from `plan.md` and SQLite.
-- `/stage-runner-resume <run-id> [--execute <m>] [--simplify <m>] [--verify <m>]` — resume an interrupted run from an accepted `execute`, `simplify`, or `verify` checkpoint (can be run from `main`; opens the original worktree).
+- `/stage-runner <plan-path> [--base <branch>] [--continue] [--execute <m>] [--simplify <m>] [--verify <m>]` — execute a committed plan, simplify once, verify independently, and publish the verified commit. You can start from `main` with an absolute path to the plan in the feature worktree.
+- `/stage-runner-resume <run-id> [--execute <m>] [--simplify <m>] [--verify <m>]` — resume an interrupted run from an accepted `execute`, `simplify`, or `verify` checkpoint. Resume opens the original worktree and uses the recorded base branch and verification baseline. It does not accept `--base`.
 - `/stage-runner-inspect [run-id]` — print a full diagnostic timeline of a run (latest run when omitted): status, branch, HEAD progression, every attempt's duration/turns/status, exact `pi --session '<file>'` command, handoff summary, errors, and stderr tail.
 - `/stage-runner-cancel` — cancel the active run cleanly (does not undo completed remote writes).
 - `/stage-runner-doctor` — check Pi version, Rex (API revision >= 18), scoped models, worktree cleanliness, SQLite lock state, commit signing, work extensions, GitHub target, and ARP auth.
+
+Use `--base <branch>` for a stacked PR. Stage Runner pins the branch tip from the publication repository and shows the branch in the confirmation. A startup rebase, if needed, uses that tip. With `--base` and without `--continue`, verification uses the pinned tip as its feature baseline. If you omit `--base`, the PR targets the repository's default branch. The selected base must exist and differ from the feature branch. Stage Runner rejects an existing PR with a different base and does not retarget it.
+
+Use `--continue` at a clean completed slice boundary or when all execution tasks are complete. Stage Runner pins the updated `plan.md`, preserves prior writer provenance from the plan and SQLite, and verifies from the merge base of the selected base tip and the candidate. It does not rebase or force-push at startup.
 
 Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic/claude-opus-4-6:high`). The verify model must differ from all writers and the simplifier. Publication always requires interactive confirmation.
 

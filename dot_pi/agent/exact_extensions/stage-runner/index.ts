@@ -30,7 +30,7 @@ type StageOverrides = Partial<Record<ResumableStage, string>>;
 
 const MODEL_SPEC = "<provider/model>:<thinking>";
 const STAGE_FLAGS = ` [--execute ${MODEL_SPEC}] [--simplify ${MODEL_SPEC}] [--verify ${MODEL_SPEC}]`;
-const PLAN_USAGE = `/stage-runner <plan-path> [--continue]${STAGE_FLAGS}`;
+const PLAN_USAGE = `/stage-runner <plan-path> [--base <branch>] [--continue]${STAGE_FLAGS}`;
 const RESUME_USAGE = `/stage-runner-resume <run-id>${STAGE_FLAGS}`;
 
 function deadlineMs(name: string, fallback: number): number {
@@ -84,13 +84,14 @@ function* tokenizeArgs(arg: string, invalid: (reason: string) => Error): Generat
 export function parsePlanCommandArgs(
   arg: string,
   usage: string,
-  options?: { allowContinue?: boolean },
-): { target: string; overrides: StageOverrides; continueFromPlan: boolean } {
+  options?: { allowContinue?: boolean; allowBase?: boolean },
+): { target: string; overrides: StageOverrides; continueFromPlan: boolean; baseBranch?: string } {
   const invalid = (reason: string) => new Error(`${reason}. Usage: ${usage}`);
   const tokens = tokenizeArgs(arg, invalid);
   const overrides: StageOverrides = {};
   let target: string | undefined;
   let continueFromPlan = false;
+  let baseBranch: string | undefined;
 
   for (const token of tokens) {
     if (!token.startsWith("--")) {
@@ -106,6 +107,13 @@ export function parsePlanCommandArgs(
     }
     const eq = token.indexOf("=");
     const flag = eq === -1 ? token : token.slice(0, eq);
+    if (flag === "--base" && options?.allowBase) {
+      if (baseBranch !== undefined) throw invalid(`Duplicate flag: ${flag}`);
+      const value = eq === -1 ? tokens.next().value : token.slice(eq + 1);
+      if (!value?.trim() || value.startsWith("--")) throw invalid(`Missing value for ${flag}`);
+      baseBranch = value;
+      continue;
+    }
     const stage = flag.slice(2);
     if (stage !== "execute" && stage !== "simplify" && stage !== "verify") {
       throw invalid(`Unknown flag: ${flag}`);
@@ -117,7 +125,7 @@ export function parsePlanCommandArgs(
     overrides[stage] = value;
   }
   if (!target?.trim()) throw invalid("Missing target");
-  return { target, overrides, continueFromPlan };
+  return { target, overrides, continueFromPlan, baseBranch };
 }
 
 export async function chooseStageModels(
@@ -307,11 +315,11 @@ export default function stageRunner(pi: ExtensionAPI): void {
   }
 
   pi.registerCommand("stage-runner", {
-    description: `Execute, simplify, verify, and publish a committed plan (add --continue for a partially completed or edited plan). ${PLAN_USAGE}`,
+    description: `Execute, simplify, verify, and publish a committed plan (--base selects the GitHub PR base; --continue skips startup rebase). ${PLAN_USAGE}`,
     handler: async (arg, ctx) => {
       let parsed: ReturnType<typeof parsePlanCommandArgs>;
       try {
-        parsed = parsePlanCommandArgs(arg, PLAN_USAGE, { allowContinue: true });
+        parsed = parsePlanCommandArgs(arg, PLAN_USAGE, { allowContinue: true, allowBase: true });
       } catch (error) {
         ctx.ui.notify(safeText(error, 1024), "error");
         return;
@@ -336,7 +344,9 @@ export default function stageRunner(pi: ExtensionAPI): void {
             store.close();
           }
         },
-        (shared) => runPlan({ ...shared, cwd: path.dirname(plan), plan, continueFromPlan: parsed.continueFromPlan }),
+        (shared) => runPlan({
+          ...shared, cwd: ctx.cwd, plan, baseBranch: parsed.baseBranch, continueFromPlan: parsed.continueFromPlan,
+        }),
       );
     },
   });

@@ -22,6 +22,7 @@ On every Pi turn, `context-kit` delivers applicable project context as custom me
 1. Delivers local personal siblings (`AGENTS.local.md` and `CLAUDE.local.md`) of Pi-loaded context files before the first model call.
 2. Discovers nested instruction files (`AGENTS.md`, `CLAUDE.md`, and their `.local.md` siblings) when the agent touches files below the current working directory and delivers them during that tool call.
 3. Delivers matching Claude/Cursor rule files based on frontmatter globs during the same tool call.
+4. Filters skills from the system prompt per `.pi/skillignore` (see below).
 
 For a `read`, `edit`, or `write` call, `context-kit` sends newly applicable nested files and rules as a steer message in the same run. The UI shows a compact tree of file kinds and paths; it does not show file contents. The model receives the full contents.
 
@@ -96,6 +97,11 @@ globs: "services/foo/**"
 
 Rules are skipped when they do not have an explicit path/glob match to avoid injecting broad, noisy context.
 
+## Skill filtering
+`.pi/skillignore` in the session's working directory holds gitignore-style patterns matched against skill file paths (for example `.claude/skills/git-dd/**`). Matching skills are removed from the skill block in the system prompt, so the model never sees them.
+
+This is the one deliberate system-prompt mutation: the filter loads once per extension runtime and applies from the first turn, so the filtered prompt stays cache-stable within the session. A missing file means no mutation. An unreadable or invalid file fails open: Pi's native catalog is preserved and one bounded warning asks you to fix the file and run `/reload`. The file is not reloaded every turn, so edits need `/reload` or a new session.
+
 ## Validation
 From `dot_pi/agent` (or `~/.pi/agent`):
 
@@ -116,6 +122,6 @@ Per-session usage is persisted automatically to `~/.pi/agent/context-kit-usage/<
 Do not change these casually:
 
 - Deliver newly applicable files in the same run. Block `edit` and `write` until a `context` event confirms delivery; this prevents an edit from running before the model has the applicable instructions.
-- Keep delivery in custom messages instead of changing the system prompt. This preserves the prompt-cache prefix; steer timing does not alter cache behavior.
+- Keep reactive delivery in custom messages instead of changing the system prompt. This preserves the prompt-cache prefix; steer timing does not alter cache behavior. The one exception is `.pi/skillignore`, which must edit the system prompt because skills are delivered there; it applies from the first turn so the change stays cache-stable.
 - Keep rule matching scoped to explicit `paths:` / `globs:`.
 - Do not run `packages/nested-context` alongside this extension.

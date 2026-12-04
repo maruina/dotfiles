@@ -826,7 +826,7 @@ async function runPublishAndArp(
       sessionDir: path.join(fixDir, "sessions"),
       extensions: stageChildExtensions(ctx.env, "arp-fix", ctx.options.profilePath),
       excludeTools: ["mcp__*", "codemode", "tool_search"],
-      env: ctx.env,
+      env: { ...ctx.env, PI_STAGE_RUNNER_ARP_FIX_BASE: verifiedHead },
       executable: ctx.options.executable,
       prefix: ctx.options.prefix,
       idleMs: ctx.options.idleMs,

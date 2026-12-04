@@ -29,6 +29,13 @@ export function isFullSha(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 }
 
+export async function isCommitInFixRange(git: GitClient, prev: string, candidate: string, sha: string): Promise<boolean> {
+  return sha !== prev &&
+    (await git.catFileType(sha).catch(() => "")) === "commit" &&
+    await git.isAncestor(prev, sha) &&
+    await git.isAncestor(sha, candidate);
+}
+
 export function isDefaultBranch(branch: string, defaultBranch: string): boolean {
   return branch === "main" || branch === "master" || (defaultBranch !== "" && branch === defaultBranch);
 }

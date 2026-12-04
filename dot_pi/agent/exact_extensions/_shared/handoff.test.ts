@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { createGit } from "./git.ts";
 import stageRunnerHandoff, { validateArpFixFindings, validateHandoffPayload } from "./handoff.ts";
 
 const SHA = "a".repeat(40);
@@ -166,4 +170,56 @@ test("stageRunnerHandoff registers submit_stage_handoff and returns validated de
     if (prev === undefined) delete process.env.PI_STAGE_RUNNER_STAGE;
     else process.env.PI_STAGE_RUNNER_STAGE = prev;
   }
+});
+
+test("arp-fix handoff reports invalid SHAs and accepts a corrected submission in the same tool instance", async (t) => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "arp-fix-handoff-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const git = createGit(cwd);
+  await git.run(["init", "-b", "main"]);
+  await git.run(["config", "user.name", "Test"]);
+  await git.run(["config", "user.email", "test@example.com"]);
+  await git.run(["config", "commit.gpgsign", "false"]);
+  await git.run(["config", "core.hooksPath", "/dev/null"]);
+  await git.run(["commit", "--allow-empty", "-m", "root"]);
+  await git.run(["branch", "side"]);
+  await git.run(["commit", "--allow-empty", "-m", "published head"]);
+  const base = await git.head();
+  await git.run(["switch", "side"]);
+  await git.run(["commit", "--allow-empty", "-m", "side commit"]);
+  const side = await git.head();
+  await git.run(["switch", "main"]);
+  await git.run(["merge", "--no-ff", "--no-edit", "side"]);
+  const fix = await git.head();
+
+  const prevStage = process.env.PI_STAGE_RUNNER_STAGE;
+  const prevBase = process.env.PI_STAGE_RUNNER_ARP_FIX_BASE;
+  process.env.PI_STAGE_RUNNER_STAGE = "arp-fix";
+  process.env.PI_STAGE_RUNNER_ARP_FIX_BASE = base;
+  t.after(() => {
+    if (prevStage === undefined) delete process.env.PI_STAGE_RUNNER_STAGE;
+    else process.env.PI_STAGE_RUNNER_STAGE = prevStage;
+    if (prevBase === undefined) delete process.env.PI_STAGE_RUNNER_ARP_FIX_BASE;
+    else process.env.PI_STAGE_RUNNER_ARP_FIX_BASE = prevBase;
+  });
+  let submit!: (id: string, params: unknown, signal: undefined, update: undefined, ctx: { cwd: string }) =>
+    Promise<{ details: { payload: { findings: Array<{ fixSha: string }> } } }>;
+  stageRunnerHandoff({
+    registerTool(def: { execute: typeof submit }) {
+      submit = def.execute;
+    },
+  } as never);
+  const handoff = (fixSha: string) => submit("call", {
+    summary: "Fixed",
+    findings: [{ id: 1, disposition: "fixed", fixSha, changeSummary: "Fix" }],
+  }, undefined, undefined, { cwd });
+
+  for (const invalid of [SHA, base, side]) {
+    await assert.rejects(handoff(invalid), (error: Error) => {
+      assert.match(error.message, /Finding 1 fixing SHA is outside the fix range/);
+      assert.match(error.message, new RegExp(`Recent eligible full SHAs:\\n${fix}$`));
+      return true;
+    });
+  }
+  assert.equal((await handoff(fix)).details.payload.findings[0].fixSha, fix);
 });

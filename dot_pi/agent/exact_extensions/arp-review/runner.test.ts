@@ -127,6 +127,8 @@ const stage = process.env.PI_STAGE_RUNNER_STAGE;
 const mode = process.env.ARP_STUB_MODE || "fix-clean";
 const outOfRangeSha = process.env.ARP_BAD_SHA || "";
 const cwd = process.cwd();
+const before = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+if (process.env.PI_STAGE_RUNNER_ARP_FIX_BASE !== before) throw new Error("Incorrect ARP fix base");
 const args = process.argv.slice(2);
 const sessionDir = args[args.indexOf("--session-dir") + 1];
 const sessionId = "sess-arp-" + Date.now();

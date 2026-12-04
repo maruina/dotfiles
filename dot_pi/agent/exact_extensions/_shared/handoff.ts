@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
-import { isFullSha, isObjectId } from "./git.ts";
+import { createGit, isCommitInFixRange, isFullSha, isObjectId } from "./git.ts";
 
 export type HandoffStage =
   | "execute"
@@ -287,13 +287,14 @@ export function isHandoffStage(value: string | undefined): value is HandoffStage
 export default function stageRunnerHandoff(pi: ExtensionAPI): void {
   const stage = process.env.PI_STAGE_RUNNER_STAGE;
   if (!isHandoffStage(stage)) return;
+  const arpFixBase = process.env.PI_STAGE_RUNNER_ARP_FIX_BASE;
 
   pi.registerTool({
     name: "submit_stage_handoff",
     label: "Submit stage handoff",
     description: "Validate and submit the structured result for this stage to the stage runner.",
     parameters: parametersByStage[stage] as never,
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const payload = validateHandoffPayload(
         {
           schemaVersion: 1,
@@ -302,6 +303,27 @@ export default function stageRunnerHandoff(pi: ExtensionAPI): void {
         },
         stage,
       );
+      if (payload.stage === "arp-fix") {
+        if (!isFullSha(arpFixBase)) throw new Error("Missing or invalid pre-fix SHA for arp-fix handoff");
+        const git = createGit(ctx.cwd);
+        const candidate = await git.head();
+        const checked = new Set<string>();
+        for (const entry of payload.findings) {
+          if (entry.disposition !== "fixed" || checked.has(entry.fixSha)) continue;
+          signal?.throwIfAborted();
+          if (!(await isCommitInFixRange(git, arpFixBase, candidate, entry.fixSha))) {
+            // deliberate: Show only the 10 most recent eligible SHAs. Use the full log for older fixes.
+            const eligible = await git.run([
+              "log", "--ancestry-path", "--max-count=10", "--format=%H", `${arpFixBase}..${candidate}`, "--",
+            ], { signal });
+            throw new Error(
+              `Finding ${entry.id} fixing SHA is outside the fix range: ${entry.fixSha}.\n` +
+                (eligible ? `Recent eligible full SHAs:\n${eligible}` : "No eligible fix commits."),
+            );
+          }
+          checked.add(entry.fixSha);
+        }
+      }
       return {
         content: [{ type: "text" as const, text: `Submitted validated ${stage} handoff.` }],
         details: { stage, payload },

@@ -281,6 +281,8 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
     }
     payload = { schemaVersion: 1, stage: "pr-draft", summary: "Drafted PR", title: "feat: demo", body: "## Summary\\nDemo PR" };
   } else if (stage === "arp-fix") {
+    const before = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+    if (process.env.PI_STAGE_RUNNER_ARP_FIX_BASE !== before) throw new Error("Incorrect ARP fix base");
     fs.appendFileSync(path.join(cwd, "hello.txt"), "arp-fixed\\n");
     execFileSync("git", ["add", "hello.txt"], { cwd });
     execFileSync("git", ["commit", "-m", "fix: address arp finding"], { cwd });

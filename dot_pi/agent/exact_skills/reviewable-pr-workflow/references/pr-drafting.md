@@ -1,7 +1,7 @@
 # Shared PR Drafting Policy
 Use this workflow to prepare text, not to authorize GitHub writes or changes to history. For a new PR, write a short title that names the change. When refreshing a PR, preserve accurate handwritten content and propose a title change only if the existing title is stale. The caller owns approval. Report only tests and rollout results supported by the evidence.
 
-Follow the pre-description check, body template, and reader check below. When matching plan artifacts exist and help the reviewer, use an optional `## Design & implementation plan` section. Link `design.md` as the design record and `plan.md` as implementation context. When external visual assessment is unavailable, use authoring-model judgment for diagrams, tables, and pseudocode (prose remains valid) and still perform the reader check.
+Follow the pre-description check, body template, and reader check below. Link relevant issues, design records, implementation plans, and companion PRs where they help the reader understand the change. Let GitHub provide stack navigation. When external visual assessment is unavailable, use authoring-model judgment for diagrams, tables, and pseudocode (prose remains valid) and still perform the reader check.
 
 ## Pre-description check
 Before writing or refreshing the description, compare the full diff with the task context, relevant design artifacts, OpenSpec proposals or specs, and linked issue. Check:
@@ -23,7 +23,7 @@ Explain the change rather than summarize the diff. Give the reader enough contex
 - what the result looks like and who or what consumes it;
 - the important design choices and scope boundaries.
 
-Start with behavior the reader can picture. Introduce subsystem terms and code names only after explaining their purpose. Use short paragraphs and concrete language. Organize changes by behavioral responsibility, attaching file paths and symbol links as navigation aids rather than dumping a raw list of functions, types, or changed files.
+Start with behavior the reader can picture. Introduce subsystem terms and code names only after explaining their purpose. Use short paragraphs and concrete language. Explain each point once. Link to code where it helps the reviewer navigate; do not inventory changed files or symbols.
 
 When a change produces output, show representative output. If it provides multiple formats or interfaces, explain who uses each and when. Use the same scenario across examples so readers can compare them. Keep examples as small as possible without hiding the behavior being explained.
 
@@ -36,35 +36,22 @@ For non-trivial changes, use this structure. For trivial changes, omit sections 
 
 ```markdown
 ## What is this PR?
-Explain the practical problem, why it matters, and what this change does.
-
-### Context for reviewers unfamiliar with <subsystem>
-Optional for domain-specific subsystems: explain current behavior, the target model, and any key metadata, label, or annotation contract in a compact table.
-
-**Not in this PR:** Name deferred work, companion or stacked PRs, and what keeps existing behavior.
-
-## What changes in this PR
-List changes as numbered behavioral units (`**1. <Behavior> (`path/to/file`).**`) with head-SHA symbol links as navigation aids. Include a short fenced `text` pseudocode block when the PR implements a non-trivial guard, state machine, or decision order.
-
-## Why is it built this way?
-Frame each bullet or subsection around a concrete reviewer question (`**Why X instead of Y:**`, `**Why we rejected Z:**`, `**Why no W:**`) covering tradeoffs, rejected alternatives, replaced ADRs, and safety invariants.
+In one short paragraph, explain the problem, why it matters, and what this change does. Mention a scope boundary only if omitting it would give the reader the wrong expectation. Do not add a separate "Not in this PR" block.
 
 ## How it works
-Follow the input-to-result flow in a few steps. Add focused `mermaid` diagrams (`sequenceDiagram`, `flowchart`) or tables for each distinct flow (for example, happy path, bypass/error cases, adoption, recovery, or handback), keeping one concept per diagram. Include representative inputs, outputs, or before/after behavior and explain who uses each format or interface and when.
+Explain the main behavior from trigger to result in a few steps. Highlight a guard or failure path if it matters to the reader. Use a short example or visual if it explains the behavior better than prose. Do not add a separate change inventory.
+
+## Why is it built this way?
+Explain the decisions and tradeoffs that matter. Say why the design fits the constraints instead of repeating how it works.
 
 ## Rollout & safety
-Optional when deploy order, pause/drain steps, RBAC or CLI prerequisites, recovery/handback procedures, or accepted operational limits apply.
+Include only material deployment prerequisites, operator checks, rollback or recovery steps, and known limits. Omit this section if none apply.
 
 ## Tests
-State the exact commands run, targets and pass counts, key edge-case or fault tests, downstream compatibility builds when applicable, and what the tests do not verify.
-
-## Links
-Optional concise list of Jira tickets, design records, cross-repo sibling PRs, and immediate base/next PR references.
+Name the key tests this PR adds or changes. For each test or group, say what behavior it checks and why that check matters, such as the regression it catches. Note a material coverage gap if relevant. Do not paste verification commands, pass counts, or boilerplate about supplied verification.
 ```
 
 Omit optional subsections and examples when they do not improve understanding. Use a fenced example, `text` pseudocode, or `diff` block to make behavior concrete. Add a `mermaid` diagram when it makes a flow, interaction, or transformation easier to understand. GitHub renders Mermaid natively; follow `mermaid-best-practices`, keep one concept per diagram, and skip diagrams when prose or an example is already clear.
-
-Let GitHub provide stack navigation for stacked PRs instead of maintaining a manual stack-status table; use `## Links` only for concise cross-repo, Jira, design, or immediate stack references. Include `## Evidence` only when external artifacts help explain or verify the change. Add `## Lessons learned` only for reviewer-relevant surprises or tradeoffs.
 
 Link code references to the file at the PR head SHA with line anchors. Commit links must use `/pull/<pr>/changes/<full-sha>`, never bare `/commit/<sha>` links.
 
@@ -75,6 +62,6 @@ Read `explain` and its `references/visual-assessment.md`. Before publishing the 
 
 For follow-up edits to the same draft, reassess only if the reader question, the facts that support the representation, or the set of allowed representations changes. Do not call Jev again for copy edits. If the user specifies a format and the evidence and destination support it, use it without calling Jev.
 
-Follow the reference's bounds, gates, explicit-format override, and unavailable-assessment fallback; prose is a valid result. For multi-actor, branching, or stateful changes, default to including focused Mermaid diagrams, metadata or comparison tables, or pseudocode blocks alongside prose, using Jev to check whether an additional or specific representation helps rather than to strip visuals from distinct flows. Place each focused representation beside the explanation it supports (one concept per diagram; multiple diagrams are appropriate when a PR covers distinct flows) and verify each one against the final diff. Load `mermaid-best-practices` before authoring Mermaid. Do not create HTML files or open a browser.
+Follow the reference's bounds, gates, explicit-format override, and unavailable-assessment fallback; prose is a valid result. Place any diagram, table, or pseudocode beside the explanation it supports. Do not use both prose and a visual to tell the same story. Verify each representation against the final diff. Load `mermaid-best-practices` before authoring Mermaid. Do not create HTML files or open a browser.
 
 Before publishing, check: Can a reader explain why this change exists, how it works, and what it produces without reading the diff or implementation session?

@@ -5,6 +5,7 @@ import { createGit, isCommitInFixRange, isFullSha, isObjectId } from "./git.ts";
 export type HandoffStage =
   | "execute"
   | "simplify"
+  | "repair"
   | "verify"
   | "startup-check"
   | "pr-draft"
@@ -18,12 +19,13 @@ export type WriterBlocker = {
   nextAction: string;
 };
 
-export type WriterHandoff<S extends "execute" | "simplify" = "execute" | "simplify"> =
+export type WriterHandoff<S extends "execute" | "simplify" | "repair" = "execute" | "simplify" | "repair"> =
   | { schemaVersion: 1; stage: S; summary: string; status: "success" }
   | { schemaVersion: 1; stage: S; summary: string; status: "blocked"; blocker: WriterBlocker };
 
 export type ExecuteHandoff = WriterHandoff<"execute">;
 export type SimplifyHandoff = WriterHandoff<"simplify">;
+export type RepairHandoff = WriterHandoff<"repair">;
 
 export type VerifyHandoff = {
   schemaVersion: 1;
@@ -75,6 +77,7 @@ export type PlanReviewHandoff = {
 export type HandoffPayload =
   | ExecuteHandoff
   | SimplifyHandoff
+  | RepairHandoff
   | VerifyHandoff
   | StartupCheckHandoff
   | PrDraftHandoff
@@ -121,7 +124,8 @@ export function validateHandoffPayload<S extends HandoffStage>(raw: unknown, sta
   }
   switch (stage) {
     case "execute":
-    case "simplify": {
+    case "simplify":
+    case "repair": {
       if (raw.status === "success") return raw as HandoffPayloadFor<S>;
       const blocker = isRecord(raw.blocker) ? raw.blocker : undefined;
       if (
@@ -220,6 +224,7 @@ const writerSchema = Type.Object({
 const parametersByStage: Record<HandoffStage, TSchema> = {
   execute: writerSchema,
   simplify: writerSchema,
+  repair: writerSchema,
   verify: Type.Object({
     summary: summaryField,
     status: Type.Union([Type.Literal("VERIFIED"), Type.Literal("BLOCKED")], {

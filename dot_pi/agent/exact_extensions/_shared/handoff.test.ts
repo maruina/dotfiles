@@ -33,6 +33,16 @@ test("validateHandoffPayload validates execute and simplify success and blocked 
   );
 });
 
+test("repair handoff accepts only a matching writer status and complete blocker", () => {
+  const repair = { schemaVersion: 1, stage: "repair", summary: "Fixed finding" };
+  const blocker = { step: "test", reason: "failed", evidence: "log", nextAction: "fix test" };
+  assert.equal(validateHandoffPayload({ ...repair, status: "success" }, "repair").status, "success");
+  assert.equal(validateHandoffPayload({ ...repair, status: "blocked", blocker }, "repair").status, "blocked");
+  assert.throws(() => validateHandoffPayload({ ...repair, status: "blocked", blocker: { ...blocker, evidence: " " } }, "repair"), /Invalid writer status or blocker/);
+  assert.throws(() => validateHandoffPayload({ ...repair, status: "VERIFIED" }, "repair"), /Invalid writer status or blocker/);
+  assert.throws(() => validateHandoffPayload({ ...repair, stage: "execute", status: "success" }, "repair"), /Invalid handoff header/);
+});
+
 test("validateHandoffPayload validates verify, startup-check, pr-draft, and arp-fix", () => {
   const verified = validateHandoffPayload(
     { schemaVersion: 1, stage: "verify", summary: "All green", status: "VERIFIED", findings: [] },

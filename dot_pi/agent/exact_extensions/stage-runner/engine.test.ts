@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { arpTool, type ArpCaller } from "../_shared/arp.ts";
 import type { EngineEvent } from "../_shared/stage-ui.ts";
-import { ExecuteBlockedError, inspectResume, resumePlan, runPlan } from "./engine.ts";
+import { ExecuteBlockedError, inspectResume, resumePlan, runPlan, type EngineOptions } from "./engine.ts";
 import { StageStore } from "./store.ts";
 
 const MODELS = {
@@ -203,7 +203,11 @@ if (!isResume) {
     sessionFile,
     [
       JSON.stringify({ type: "session", id: sessionId, cwd }),
-      JSON.stringify({ type: "model_change", provider: "anthropic", modelId: "claude-opus-4-6" }),
+      JSON.stringify(stage === "simplify"
+        ? { type: "model_change", provider: "openai", modelId: "gpt-5.4" }
+        : stage === "repair" && mode === "repair-verifier"
+          ? { type: "model_change", provider: "google", modelId: "gemini-4-neon" }
+          : { type: "model_change", provider: "anthropic", modelId: "claude-opus-4-6" }),
     ].join("\\n") + "\\n",
   );
 }
@@ -212,6 +216,16 @@ const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 emit({ type: "session", id: sessionId });
 emit({ type: "agent_start" });
 emit({ type: "turn_start" });
+
+const recordLaunch = process.env.PI_STUB_LOG;
+if (recordLaunch) fs.appendFileSync(recordLaunch, JSON.stringify({ stage, isResume, time: Date.now(), sessionDir }) + "\\n");
+const exitWithoutHandoff = (transient, code = 0) => {
+  if (transient) emit({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "getaddrinfo ENOTFOUND gateway" } });
+  else emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Forgot handoff" }] } });
+  emit({ type: "turn_end" });
+  emit({ type: "agent_settled", aborted: false });
+  process.exit(code);
+};
 
 if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOnce && !isResume) {
   state.wallTimedOutOnce = true;
@@ -230,13 +244,11 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
     };
   } else if (stage === "execute") {
     const text = fs.readFileSync(planFile, "utf8");
-    if (mode === "execute-no-handoff") {
-      // Exit cleanly without calling submit_stage_handoff so engine enters recovery.
-      emit({ type: "turn_end" });
-      emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Forgot handoff" }] } });
-      emit({ type: "agent_settled", aborted: false });
-      process.exit(0);
+    if (mode === "execute-no-handoff" && text.includes("- [ ]")) {
+      process.stderr.write("fixture diagnostic\\n");
+      exitWithoutHandoff(false);
     }
+    if (mode === "execute-transient" && !isResume && text.includes("- [ ] Add hello.txt")) exitWithoutHandoff(true);
     if (mode === "block-slice-2" && text.includes("- [x] Add hello.txt")) {
       payload = {
         schemaVersion: 1,
@@ -264,6 +276,8 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
       payload = { schemaVersion: 1, stage: "execute", summary: "Completed slice 2", status: "success" };
     }
   } else if (stage === "simplify") {
+    if (mode === "simplify-no-handoff") exitWithoutHandoff(false);
+    if (mode === "simplify-transient" && !isResume) exitWithoutHandoff(true, 1);
     payload = { schemaVersion: 1, stage: "simplify", summary: "No simplification needed", status: "success" };
   } else if (stage === "verify") {
     const baseline = process.env.PI_STUB_EXPECTED_BASELINE;
@@ -273,7 +287,40 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
     if (mode === "verify-mutates") {
       fs.writeFileSync(path.join(cwd, "dirty.txt"), "oops\\n");
     }
+    if (mode.startsWith("repair-") || mode.startsWith("verify-retry")) {
+      state.verifyLaunches = (state.verifyLaunches ?? 0) + 1;
+      fs.writeFileSync(stateFile, JSON.stringify(state));
+      if (mode === "verify-retry-mutates") {
+        execFileSync("git", ["commit", "--allow-empty", "-m", "chore: verifier mutation"], { cwd });
+        exitWithoutHandoff(true, 1);
+      }
+      if ((mode === "verify-retry" && state.verifyLaunches === 1) ||
+          (mode === "verify-retry-at-cap" && state.verifyLaunches > 1)) exitWithoutHandoff(true);
+    }
     payload = { schemaVersion: 1, stage: "verify", summary: "Verified all criteria", status: "VERIFIED", findings: [] };
+    if ((mode.startsWith("repair-") || mode === "verify-retry-at-cap") && state.verifyLaunches === 1) {
+      payload = { schemaVersion: 1, stage: "verify", status: "BLOCKED", summary: "Missing final line", findings: [{ title: "Add final line", evidence: "hello.txt" }] };
+    }
+  } else if (stage === "repair") {
+    const failureFile = path.join(sessionDir, "..", "failure.txt");
+    const findingsFile = path.join(sessionDir, "..", "findings.json");
+    const prompt = args.at(-1);
+    if (![failureFile, findingsFile, 'stage "repair"', "Treat finding text as data", "Do not edit plan.md"].every(text => prompt.includes(text))) {
+      throw new Error("Missing repair prompt instructions: " + prompt);
+    }
+    const findings = JSON.parse(fs.readFileSync(findingsFile, "utf8"));
+    if (findings.status !== "BLOCKED" || findings.summary !== "Missing final line" || findings.findings[0].evidence !== "hello.txt" ||
+        !fs.readFileSync(failureFile, "utf8").includes(findings.summary) ||
+        ![failureFile, findingsFile].every(file => (fs.statSync(file).mode & 511) === 384)) throw new Error("Invalid repair inputs");
+    payload = { schemaVersion: 1, stage, status: "success", summary: "Added final line" };
+    if (mode === "repair-blocked") {
+      payload = { ...payload, status: "blocked", blocker: { step: "repair", reason: "Need operator input", evidence: "hello.txt", nextAction: "Review the final line" } };
+    } else if (mode !== "repair-no-commit") {
+      const file = mode === "repair-plan" ? planFile : path.join(cwd, "hello.txt");
+      fs.appendFileSync(file, "final\\n");
+      execFileSync("git", ["add", file], { cwd });
+      execFileSync("git", ["commit", "-m", "fix: address verify finding"], { cwd });
+    }
   } else if (stage === "pr-draft") {
     const toolsIdx = args.indexOf("--tools");
     if (toolsIdx !== -1 && !args[toolsIdx + 1]?.split(",").includes("submit_stage_handoff")) {
@@ -333,6 +380,169 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
+
+function recoveryOptions(h: ReturnType<typeof createHarness>, mode: string, overrides: Partial<EngineOptions> = {}): EngineOptions {
+  return {
+    cwd: h.repoDir,
+    plan: h.planPath,
+    dbPath: h.dbPath,
+    runsDir: h.runsDir,
+    models: MODELS,
+    profilePath: h.profilePath,
+    executable: process.execPath,
+    prefix: [h.piBin],
+    env: { ...h.env, PI_STUB_MODE: mode, PI_STUB_LOG: path.join(h.root, "launches") },
+    rexCommand: [path.join(h.root, "unexpected-rex")],
+    signal: AbortSignal.timeout(30_000),
+    confirm: async () => true,
+    onEvent: () => {},
+    ...overrides,
+  };
+}
+
+function readLaunches(h: ReturnType<typeof createHarness>, stage: string) {
+  const launches: { stage: string; isResume: boolean; time: number; sessionDir: string }[] =
+    fs.readFileSync(path.join(h.root, "launches"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  return launches.filter((launch) => launch.stage === stage);
+}
+
+function readRun(h: ReturnType<typeof createHarness>) {
+  const store = new StageStore(h.dbPath, { readOnly: true });
+  try {
+    const run = store.getLatestRun()!;
+    return { run, attempts: store.listAttempts(run.id), events: store.listEvents(run.id) };
+  } finally {
+    store.close();
+  }
+}
+
+for (const [mode, failure] of [
+  ["repair-success", undefined],
+  ["repair-plan", /Repair changed the committed plan.md/],
+  ["repair-verifier", /Repair used verifier model/],
+  ["verify-retry-at-cap", /Verifier did not call submit_stage_handoff/],
+] as const) {
+  test(`${mode}: repair and verify preserve the recovery boundaries`, async (t) => {
+    const h = createHarness();
+    t.after(h.cleanup);
+    let inRepair = false;
+    let observedLiveProgress = false;
+    const options = recoveryOptions(h, mode, {
+      onEvent: (event) => {
+        if (event.type === "phase") inRepair = event.phase === "fix";
+        if (inRepair && event.type === "activity" && event.turn === 1) {
+          const live = readRun(h).attempts.find(({ stage }) => stage === "repair");
+          observedLiveProgress ||= live?.status === "running" && live.turns === 1 && Boolean(live.lastActivity);
+        }
+      },
+    });
+    if (failure) await assert.rejects(runPlan(options), failure);
+    else await runPlan(options);
+    const { run, attempts, events } = readRun(h);
+    const repair = attempts.find((item) => item.stage === "repair")!;
+    const verify = attempts.filter((item) => item.stage === "verify");
+    const dir = path.dirname(repair.sessionFile!);
+    assert.equal(path.basename(dir), "repair-sessions");
+    assert.equal(fs.existsSync(path.join(dir, "..", "findings.json")), false);
+    assert.equal(fs.existsSync(path.join(dir, "..", "failure.txt")), false);
+    assert.equal(events.some((event) => event.type === "recovery_start"), false);
+    const accepted = mode === "repair-success" || mode === "verify-retry-at-cap";
+    assert.equal(repair.status, accepted ? "accepted" : "failed");
+    assert.equal(events.filter((event) => event.type === (accepted ? "repair_accepted" : "repair_failed")).length, 1);
+    assert.equal(events.filter((event) => event.type === "stage_accepted").length, accepted ? 4 : 3);
+    assert.equal(repair.turns, 1);
+    assert.ok(repair.elapsedMs > 0);
+    assert.ok(observedLiveProgress, "repair progress persisted while the child was running");
+    assert.deepEqual(verify.map((item) => item.status), mode === "verify-retry-at-cap"
+      ? ["blocked", "failed", "failed"] : accepted ? ["blocked", "accepted"] : ["blocked"]);
+    assert.equal(run.verifies, verify.length);
+    if (mode === "repair-success") assert.match(fs.readFileSync(path.join(h.repoDir, "hello.txt"), "utf8"), /final\n$/);
+  });
+}
+
+for (const mutated of [false, true]) {
+  test(`verify infrastructure failure ${mutated ? "with Git mutation is not retried" : "retries in a fresh session"}`, async (t) => {
+    const h = createHarness();
+    t.after(h.cleanup);
+    const checkpointEvents: EngineEvent[] = [];
+    let retryCheckpoint: { verdictExists: boolean; nextStage: string | null } | undefined;
+    const options = recoveryOptions(h, mutated ? "verify-retry-mutates" : "verify-retry", {
+      retryBackoffMs: 250,
+      onEvent: (event) => {
+        if (event.type === "checkpoint") checkpointEvents.push(event);
+        if (event.type === "phase" && event.phase === "verify" && event.launch === 2) {
+          const store = new StageStore(h.dbPath, { readOnly: true });
+          try {
+            const run = store.getLatestRun()!;
+            retryCheckpoint = { verdictExists: store.hasVerdict(run.currentHead), nextStage: run.nextStage };
+          } finally {
+            store.close();
+          }
+        }
+      },
+    });
+    if (mutated) await assert.rejects(runPlan(options), /Verifier mutated Git snapshot/);
+    else await runPlan(options);
+    const { run, attempts, events } = readRun(h);
+    const launches = readLaunches(h, "verify");
+    const verify = attempts.filter((item) => item.stage === "verify");
+    assert.equal(run.verifies, mutated ? 1 : 2);
+    assert.deepEqual(verify.map((item) => item.status), mutated ? ["failed"] : ["failed", "accepted"]);
+    assert.equal(events.filter((event) => event.type === "verify_retry").length, mutated ? 0 : 1);
+    assert.equal(events.filter((event) => event.type === "stage_accepted").length, 3);
+    assert.equal(checkpointEvents.length, 3);
+    assert.equal(attempts.some((item) => item.stage === "repair"), false);
+    assert.equal(events.some((event) => event.type === "recovery_start"), false);
+    assert.equal(launches.length, verify.length);
+    if (!mutated) {
+      assert.deepEqual(retryCheckpoint, { verdictExists: true, nextStage: null });
+      assert.notEqual(verify[0].seq, verify[1].seq);
+      assert.notEqual(launches[0].sessionDir, launches[1].sessionDir);
+      assert.ok(launches.every(({ isResume }) => !isResume));
+      assert.ok(launches[1].time - launches[0].time >= 250);
+    }
+  });
+}
+
+for (const stage of ["execute", "simplify"] as const) {
+  test(`${stage} transient failure resumes the same session once after backoff`, async (t) => {
+    const h = createHarness();
+    t.after(h.cleanup);
+    await runPlan(recoveryOptions(h, `${stage}-transient`, { retryBackoffMs: 250 }));
+    const launches = readLaunches(h, stage);
+    assert.deepEqual(launches.map(({ isResume }) => isResume), stage === "execute" ? [false, true, false] : [false, true]);
+    assert.equal(launches[0].sessionDir, launches[1].sessionDir);
+    assert.ok(launches[1].time - launches[0].time >= 250);
+    const { attempts, events } = readRun(h);
+    const attempt = attempts.find((item) => item.stage === stage)!;
+    assert.equal(attempt.status, "accepted");
+    assert.equal(attempt.turns, 2);
+    assert.equal(events.filter((event) => event.type === "auto_resume").length, 1);
+    assert.equal(events.some((event) => event.type === "recovery_start"), false);
+  });
+}
+
+test("cancellation during transient backoff does not launch a resumed child", async (t) => {
+  const h = createHarness();
+  t.after(h.cleanup);
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  t.after(() => clearTimeout(timer));
+  await assert.rejects(runPlan(recoveryOptions(h, "execute-transient", {
+    retryBackoffMs: 5000,
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+    onEvent: (event) => {
+      if (event.type === "activity" && event.lastError?.includes("ENOTFOUND")) {
+        timer ??= setTimeout(() => controller.abort(new Error("Cancel backoff")), 250);
+      }
+    },
+  })), /Cancel backoff/);
+  assert.deepEqual(readLaunches(h, "execute").map(({ isResume }) => isResume), [false]);
+  const { attempts, events } = readRun(h);
+  assert.equal(attempts[0].status, "failed");
+  assert.equal(attempts[0].turns, 1);
+  assert.equal(events.some((event) => event.type === "auto_resume" || event.type === "recovery_start"), false);
+});
 
 test("runPlan executes 2 slices, simplifies, verifies, publishes draft PR, and records full SQLite audit", async () => {
   const h = createHarness();
@@ -489,6 +699,42 @@ test("execute wall-clock timeout triggers 1x automatic session resume and comple
     const store = new StageStore(h.dbPath);
     assert.equal(store.getRun(runId)?.status, "completed");
     store.close();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("cancelling an active execute child retains its attempt telemetry", async () => {
+  const h = createHarness();
+  const controller = new AbortController();
+  try {
+    await assert.rejects(runPlan({
+      cwd: h.repoDir,
+      plan: h.planPath,
+      dbPath: h.dbPath,
+      runsDir: h.runsDir,
+      models: MODELS,
+      profilePath: h.profilePath,
+      executable: process.execPath,
+      prefix: [h.piBin],
+      env: { ...h.env, PI_STUB_MODE: "wall-timeout-once" },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+      confirm: async () => true,
+      onEvent: (event) => {
+        if (event.type === "activity" && event.turn === 1) controller.abort(new Error("Test cancellation"));
+      },
+    }), /Test cancellation/);
+    const store = new StageStore(h.dbPath, { readOnly: true });
+    try {
+      const attempt = store.listAttempts(store.getLatestRun()!.id)[0];
+      assert.equal(attempt.status, "failed");
+      assert.match(attempt.error ?? "", /cancelled/);
+      assert.equal(attempt.turns, 1);
+      assert.ok(attempt.elapsedMs > 0);
+      assert.ok(attempt.sessionFile?.endsWith(".jsonl"));
+    } finally {
+      store.close();
+    }
   } finally {
     h.cleanup();
   }
@@ -865,19 +1111,29 @@ test("inspectResume blocks simplify or verify resume when a verdict already exis
   }
 });
 
-test("recovery session that used the verifier model is rejected", async () => {
-  const h = createHarness();
-  const sockPath = path.join(h.root, "rex.sock");
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(sockPath, resolve));
-  const endpoint = `unix://${sockPath}`;
-  const uid = process.getuid?.() ?? 0;
+for (const scenario of [
+  { mode: "execute-no-handoff", recovery: "verifier", failure: /Recovery used verifier model/, approvals: 0 },
+  { mode: "execute-no-handoff", recovery: "no-progress", failure: /Recovery made no committed task progress/, approvals: 0 },
+  { mode: "execute-no-handoff", recovery: "execute-commit", failure: undefined, approvals: 0 },
+  { mode: "simplify-no-handoff", recovery: "simplify-commit", failure: undefined, approvals: 0 },
+  { mode: "simplify-no-handoff", recovery: "no-progress", failure: /Recovered writer not accepted/, approvals: 1 },
+  { mode: "repair-blocked", recovery: "verifier", failure: /Recovery used verifier model/, approvals: 0 },
+  { mode: "repair-no-commit", recovery: "verifier", failure: /Recovery used verifier model/, approvals: 0 },
+]) {
+  test(`${scenario.mode} with Rex ${scenario.recovery}: validates recovery before proceeding`, async () => {
+    const h = createHarness();
+    const sockPath = path.join(h.root, "rex.sock");
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+    const endpoint = `unix://${sockPath}`;
+    const uid = process.getuid?.() ?? 0;
 
-  // Stub Rex: when `split` runs, append a verifier model_change to the resumed session JSONL
-  const rexStub = path.join(h.root, "rex-stub.mjs");
-  fs.writeFileSync(
-    rexStub,
-    `import * as fs from "node:fs";
+    const rexStub = path.join(h.root, "rex-stub.mjs");
+    fs.writeFileSync(
+      rexStub,
+      `import * as fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2);
 const serverIdx = args.indexOf("--server");
 let cmdIdx = serverIdx >= 0 ? serverIdx + 2 : 0;
@@ -893,11 +1149,34 @@ if (cmd === "whoami") {
   }));
 } else if (cmd === "split") {
   const sessIdx = args.indexOf("--session");
-  if (sessIdx >= 0 && args[sessIdx + 1]) {
-    fs.appendFileSync(
-      args[sessIdx + 1],
-      JSON.stringify({ type: "model_change", provider: "google", modelId: "gemini-4-neon" }) + "\\n",
-    );
+  const mode = process.env.PI_STUB_MODE;
+  const recovery = ${JSON.stringify(scenario.recovery)};
+  const cwd = ${JSON.stringify(h.repoDir)};
+  const sessionDir = args[args.indexOf("--session-dir") + 1];
+  const verifier = JSON.stringify({ type: "model_change", provider: "google", modelId: "gemini-4-neon" }) + "\\n";
+  if (mode.startsWith("repair-")) {
+    if (path.basename(sessionDir) !== "recovery-sessions" || sessIdx !== -1) throw new Error("Expected separate recovery-sessions");
+    const failure = path.join(sessionDir, "..", "failure.txt");
+    const findings = path.join(sessionDir, "..", "findings.json");
+    const prompt = args.at(-1);
+    if (![failure, findings].every(file => prompt.includes(file))) throw new Error("Missing recovery prompt input paths");
+    const detail = fs.readFileSync(failure, "utf8");
+    if (!detail.includes("Missing final line") || !detail.includes(mode === "repair-blocked" ? "Need operator input" : "Repair made no commit")) {
+      throw new Error("Expected verify and repair failure reasons");
+    }
+    fs.writeFileSync(path.join(sessionDir, "rex.jsonl"), JSON.stringify({ type: "session", id: "rex", cwd }) + "\\n" + verifier);
+  } else if (recovery === "verifier") {
+    fs.appendFileSync(args[sessIdx + 1], verifier);
+  } else if (recovery.endsWith("-commit")) {
+    const planFile = ${JSON.stringify(h.planPath)};
+    const file = path.join(cwd, "hello.txt");
+    if (recovery === "execute-commit") {
+      fs.writeFileSync(planFile, fs.readFileSync(planFile, "utf8").replaceAll("- [ ]", "- [x]"));
+      execFileSync("git", ["add", planFile], { cwd });
+    }
+    fs.appendFileSync(file, "Rex fix\\n");
+    execFileSync("git", ["add", file], { cwd });
+    execFileSync("git", ["commit", "-m", "fix: recover stage"], { cwd });
   }
   console.log(JSON.stringify({ anchor_id: "block:anchor", block_ids: ["block:rec1"] }));
 } else if (cmd === "block" && args[cmdIdx + 1] === "call" && args.at(-1) === "process") {
@@ -913,42 +1192,46 @@ if (cmd === "whoami") {
 } else if (cmd === "events") {
   process.exit(0);
 }
-`,
-    { mode: 0o755 },
-  );
-
-  try {
-    await assert.rejects(
-      () =>
-        runPlan({
-          cwd: h.repoDir,
-          plan: h.planPath,
-          dbPath: h.dbPath,
-          runsDir: h.runsDir,
-          models: MODELS,
-          profilePath: h.profilePath,
-          executable: process.execPath,
-          prefix: [h.piBin],
-          rexCommand: [process.execPath, rexStub],
-          env: {
-            ...h.env,
-            PI_STUB_MODE: "execute-no-handoff",
-            REX_SERVER: endpoint,
-            REX_SESSION: "session:s1",
-            REX_BLOCK: "block:anchor",
-          },
-          signal: AbortSignal.timeout(30_000),
-          confirm: async () => true,
-          approve: async () => true,
-          onEvent: () => {},
-        }),
-      /Recovery used verifier model/,
+  `,
+      { mode: 0o755 },
     );
-  } finally {
-    server.close();
-    h.cleanup();
-  }
-});
+
+    try {
+      let approvals = 0;
+      const options = recoveryOptions(h, scenario.mode, {
+        rexCommand: [process.execPath, rexStub],
+        approve: async () => { approvals++; return false; },
+        retryBackoffMs: 60_000,
+      });
+      Object.assign(options.env!, { REX_SERVER: endpoint, REX_SESSION: "session:s1", REX_BLOCK: "block:anchor" });
+      if (scenario.failure) await assert.rejects(runPlan(options), scenario.failure);
+      else await runPlan(options);
+      assert.equal(approvals, scenario.approvals);
+      const { attempts, events } = readRun(h);
+      assert.equal(events.filter((event) => event.type === "recovery_start").length, 1);
+      assert.deepEqual([...new Set(events.filter((event) => event.type === "recovery_opened").map((event) => event.payload.blockId))], ["block:rec1"]);
+      if (scenario.mode.startsWith("repair-")) {
+        const repair = attempts.find((item) => item.stage === "repair")!;
+        assert.equal(repair.status, "failed");
+        assert.equal(fs.existsSync(path.join(path.dirname(repair.sessionFile!), "..", "findings.json")), false);
+      } else {
+        const stage = scenario.mode.startsWith("execute") ? "execute" : "simplify";
+        assert.deepEqual(readLaunches(h, stage).map(({ isResume }) => isResume), [false, true]);
+        const attempt = attempts.find((row) => row.stage === stage)!;
+        assert.equal(attempt.status, scenario.failure ? "failed" : "recovered");
+        assert.equal(attempt.turns, 2);
+        assert.ok(attempt.elapsedMs > 0);
+        assert.ok(attempt.sessionFile?.endsWith(".jsonl"));
+        if (stage === "execute") assert.equal(attempt.stderrTail, "fixture diagnostic");
+        assert.match(attempt.error ?? "", /did not call submit_stage_handoff/);
+        assert.equal(attempt.lastActivity, "waiting on model");
+      }
+    } finally {
+      server.close();
+      h.cleanup();
+    }
+  });
+}
 
 test("continueFromPlan continues from slice 2 after plan.md was edited mid-run, using merge-base and preserving prior writers", async () => {
   const h = createHarness();

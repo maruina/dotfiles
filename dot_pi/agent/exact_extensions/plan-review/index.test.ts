@@ -160,7 +160,7 @@ test(
     assert.equal(s.entries.length, 2);
     assert.match(s.entries[0], /^Run started: run-/u);
     const [heading, ...details] = s.entries[1].split("\n\n");
-    assert.match(heading, /^No blocking findings: 0 Critical, 0 High, 1 Medium, 1 Low \(run-.+\) \| Reviewing plan \d+:\d+$/u);
+    assert.match(heading, /^No blocking findings: 0 Critical, 0 High, 1 Medium, 1 Low \(run-.+\) \| agent \d+:\d+ \(Reviewing plan \d+:\d+\)$/u);
     const summaryStart = "Reviewed plan — no blockers.\n\n- Checked FTS5.\n- Checked SQLite.\n";
     assert.equal(
       details.join("\n\n"),

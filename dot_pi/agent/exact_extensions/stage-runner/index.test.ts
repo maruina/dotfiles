@@ -68,6 +68,41 @@ test("trackPublishedPr emits pr-status:track from typed published event without 
   assert.deepEqual(emitted, [{ event: "pr-status:track", payload: { url: "https://github.com/ddoghq/demo/pull/42" } }]);
 });
 
+test("phaseDisplay reports tool and model stalls and separates recovery time", () => {
+  let now = 10;
+  let lines: string[] | undefined;
+  let summary = "";
+  const display = phaseDisplay((value) => { lines = value; }, (value) => { summary = value; }, () => {}, () => now, {
+    silenceMs: 2_000, toolMs: 3_000,
+  });
+  try {
+    display.onEvent({ type: "phase", phase: "execute", at: now });
+    now = 2_010;
+    display.onEvent({ type: "activity", turn: 4, tool: "bash", toolStartedAt: 10, lastEventAt: now });
+    assert.match(lines?.[1] ?? "", /turn 4 · running bash \(00:02\) · last event 0s ago$/);
+    now = 3_010;
+    display.onEvent({ type: "activity", turn: 4, tool: "bash", toolStartedAt: 10, lastEventAt: now });
+    assert.match(lines?.[1] ?? "", /running bash \(00:03\).*\[stalled\?\]/);
+    now = 5_010;
+    display.onEvent({ type: "activity", turn: 4, lastEventAt: 3_010, lastError: "ENOTFOUND\nretry" });
+    assert.match(lines?.[1] ?? "", /waiting on model \(00:02\).*\[stalled\?\] · ENOTFOUND retry/);
+    display.onEvent({ type: "phase", phase: "recovery", at: now, message: "Recover" });
+    assert.equal(lines?.length, 1);
+    now = 7_010;
+    display.onEvent({ type: "recovery-status", working: true, message: "Recover" });
+    now = 10_010;
+    display.onEvent({ type: "recovery-status", working: false, message: "Recover" });
+    now = 14_010;
+    display.onEvent({ type: "phase", phase: "verify", at: now });
+    assert.match(lines?.[0] ?? "", /agent 00:05.*recovery 00:09 \(active 00:03 · wait 00:06\)/);
+    assert.equal(lines?.length, 1);
+    now = 16_010;
+  } finally {
+    display.finish("Done");
+  }
+  assert.equal(summary, "Done | agent 00:07 (execute 00:05 · verify 00:02) | recovery 00:09 (active 00:03 · wait 00:06)");
+});
+
 test("Stage Runner renders a persisted completion PR as a terminal link", () => {
   let renderer: Parameters<ExtensionAPI["registerEntryRenderer"]>[1] | undefined;
   stageRunner({
@@ -117,7 +152,7 @@ test("phaseDisplay and rexActivity track phases, skills, task progress, and OSC 
   display.finish("Run complete");
   assert.deepEqual(entries, [
     { summary: "Run started: run-1", prUrl: undefined },
-    { summary: "Run complete | execute 00:04 · Waiting for ARP review 00:02", prUrl: url },
+    { summary: "Run complete | agent 00:06 (execute 00:04 · Waiting for ARP review 00:02)", prUrl: url },
   ]);
   assert.ok(widgets.some((w) => w?.some((l) => l.includes("execute slice 1: Setup"))));
   assert.ok(widgets.some((w) => w?.some((l) => l.includes("skills: go-best-practices"))));

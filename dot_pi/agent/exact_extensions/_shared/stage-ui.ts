@@ -54,7 +54,7 @@ const phaseLabel = (phase: Phase) =>
 
 export function phaseDisplay(
   widget: (lines: string[] | undefined) => void,
-  append: (summary: string) => void,
+  append: (summary: string, prUrl?: string) => void,
   notify: (message: string) => void,
   now = () => performance.now(),
 ) {
@@ -73,6 +73,7 @@ export function phaseDisplay(
   let interval: ReturnType<typeof setInterval> | undefined;
   let skills = "";
   let taskRow = "";
+  let prUrl: string | undefined;
 
   const freeze = (at: number) => {
     if (active) totals.set(active.phase, (totals.get(active.phase) ?? 0) + at - active.at);
@@ -97,6 +98,7 @@ export function phaseDisplay(
           present(() => append(`Cannot resume: ${event.reason}`));
           return;
         case "published":
+          prUrl = event.url;
           present(() => notify(`Published ${event.url} at ${event.head}`));
           return;
         case "message":
@@ -141,7 +143,7 @@ export function phaseDisplay(
       clearInterval(interval);
       freeze(now());
       try {
-        append([outcome, history()].filter(Boolean).join(" | "));
+        append([outcome, history()].filter(Boolean).join(" | "), prUrl);
       } finally {
         present(() => widget(undefined));
       }

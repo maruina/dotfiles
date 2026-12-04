@@ -14,7 +14,7 @@ Use `--base <branch>` for a stacked PR. Stage Runner pins the branch tip from th
 
 Use `--continue` at a clean completed slice boundary or when all execution tasks are complete. Stage Runner pins the updated `plan.md`, preserves prior writer provenance from the plan and SQLite, and verifies from the merge base of the selected base tip and the candidate. It does not rebase or force-push at startup.
 
-Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic/claude-opus-4-6:high`). The verify model must differ from all writers and the simplifier. Publication always requires interactive confirmation.
+Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic/claude-opus-4-6:high`). The verify model must differ from all writers and the simplifier. Publication always requires interactive confirmation. The completion entry in the Pi transcript links to the published PR, including when ARP review finishes after publication.
 
 ## Debugging a failed run
 When an execute attempt reports a blocker and leaves a clean checkpoint, Stage Runner displays and records the full reason and next action.

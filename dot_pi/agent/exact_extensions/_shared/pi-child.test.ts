@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parseNdjsonStream, providerExtensions, readSessionInfo, runChild, WallTimeoutError } from "./pi-child.ts";
+import { ChildRunError, parseNdjsonStream, providerExtensions, readSessionInfo, runChild, WallTimeoutError, type ChildActivity } from "./pi-child.ts";
 
 const MODEL = { provider: "anthropic", id: "claude-opus-4-6", thinking: "high" };
 
@@ -117,6 +117,84 @@ setInterval(() => {}, 1000);
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("runChild reports overlapping tools and retry events in the injected clock domain", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-child-activity-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const start = (id: string, name: string) => ({ type: "tool_execution_start", toolCallId: id, toolName: name });
+  const end = (id: string) => ({ type: "tool_execution_end", toolCallId: id });
+  const events = [
+    { type: "session", id: "s1" }, { type: "turn_start" },
+    start("1", "bash"), start("2", "read"), end("1"), end("2"),
+    { type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "ENOTFOUND" } },
+    { type: "turn_end" },
+    { type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 20, errorMessage: "ENOTFOUND" },
+    { type: "auto_retry_end", success: false, finalError: "fetch failed" },
+    { type: "agent_settled", aborted: false },
+  ];
+  const stub = writeStubPi(tmp, `for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));`);
+  const activity: ChildActivity[] = [];
+  let now = 0;
+  const result = await runChild({
+    cwd: tmp, model: MODEL, prompt: "hello", sessionDir: path.join(tmp, "sessions"),
+    executable: process.execPath, prefix: [stub], signal: AbortSignal.timeout(5_000),
+    now: () => ++now, onActivity: (event) => activity.push(event),
+  });
+  assert.deepEqual(activity.slice(1, 6).map((event) => [event.turn, event.lastEventAt, event.activeTool]), [
+    [1, 3, undefined], [1, 4, { name: "bash", startedAt: 4 }], [1, 5, { name: "bash", startedAt: 4 }],
+    [1, 6, { name: "read", startedAt: 5 }], [1, 7, undefined],
+  ]);
+  assert.equal(activity.find((event) => event.lastEventAt === 8)?.lastError, "ENOTFOUND");
+  assert.equal(activity.find((event) => event.lastEventAt === 9)?.turn, 1);
+  assert.deepEqual(activity.find((event) => event.lastEventAt === 10)?.retrying, { attempt: 1, maxAttempts: 3, delayMs: 20 });
+  assert.ok(activity.some((event) => event.lastEventAt === 11 && event.lastError === "fetch failed" && !event.retrying));
+  assert.equal(result.handoff, undefined);
+  assert.equal(result.lastError, "fetch failed");
+  assert.equal(result.transientError, true);
+
+  const assistantOnly = writeStubPi(tmp, `for (const event of ${JSON.stringify(events.filter((event) => !event.type.startsWith("auto_retry")))}) console.log(JSON.stringify(event));`);
+  const second = await runChild({
+    cwd: tmp, model: MODEL, prompt: "hello", sessionDir: path.join(tmp, "sessions"),
+    executable: process.execPath, prefix: [assistantOnly], signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(second.lastError, "ENOTFOUND");
+  assert.equal(second.transientError, true);
+});
+
+test("runChild preserves failure telemetry and rejects unsafe session resumes", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-child-failure-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  for (const mode of ["exit", "invalid", "cancel", "idle"] as const) {
+    const controller = new AbortController();
+    const stub = writeStubPi(tmp, `
+import fs from "node:fs";
+const dir = process.argv[process.argv.indexOf("--session-dir") + 1];
+fs.writeFileSync(dir + "/s1.jsonl", JSON.stringify({ type: "session", id: "s1" }) + "\\n");
+console.error("test diagnostic");
+console.log(JSON.stringify({ type: "session", id: "s1" }));
+console.log(JSON.stringify({ type: "turn_start" }));
+console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "ECONNRESET" } }));
+${mode === "exit" ? "process.exitCode = 1;" : mode === "invalid" ? 'console.log("not JSON");' : "setInterval(() => {}, 1000);"}
+`);
+    await assert.rejects(runChild({
+      cwd: tmp, model: MODEL, prompt: "hello", sessionDir: path.join(tmp, mode),
+      executable: process.execPath, prefix: [stub], signal: controller.signal,
+      idleMs: 500, wallMs: 5_000,
+      onActivity: (activity) => { if (mode === "cancel" && activity.lastError) controller.abort(); },
+    }), (error: unknown) => {
+      assert.ok(error instanceof ChildRunError, mode);
+      assert.equal(error.turns, 1, mode);
+      assert.ok(error.elapsedMs > 0, mode);
+      assert.equal(error.sessionId, "s1", mode);
+      assert.ok(error.sessionFile?.endsWith("s1.jsonl"), mode);
+      assert.equal(error.stderrTail, "test diagnostic", mode);
+      assert.equal(error.lastError, "ECONNRESET", mode);
+      assert.equal(error.transientError, true, mode);
+      assert.equal(error.resumable, mode === "exit", mode);
+      return true;
+    });
   }
 });
 

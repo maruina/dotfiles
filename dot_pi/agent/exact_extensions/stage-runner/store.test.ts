@@ -90,6 +90,25 @@ test("StageStore persists runs, attempts, verdicts, events, inspection, and casc
     assert.match(inspection, /pi --session '\/tmp\/sessions\/sess-1\.jsonl'/);
     assert.match(inspection, /Slice 1 done/);
 
+    const failed = store.startAttempt({ runId, stage: "simplify", seq: 2, modelId: "test/test", headBefore: SHA2 });
+    store.updateAttemptProgress(failed, { turns: 2, elapsedMs: 3_000, lastActivity: "running bash" });
+    const live = store.listAttempts(runId).at(-1)!;
+    assert.equal(live.turns, 2);
+    assert.equal(live.elapsedMs, 3_000);
+    assert.equal(live.lastActivity, "running bash");
+    store.finishAttempt(failed, {
+      status: "failed", turns: 3, elapsedMs: 4_000, stderrTail: "diagnostic", error: "missing handoff",
+      handoff: { summary: "partial result" },
+    });
+    store.finishAttempt(failed, { status: "recovered", headAfter: SHA2 });
+    const recovered = store.listAttempts(runId).at(-1)!;
+    assert.equal(recovered.status, "recovered");
+    assert.equal(recovered.turns, 3);
+    assert.equal(recovered.elapsedMs, 4_000);
+    assert.equal(recovered.error, "missing handoff");
+    assert.equal(recovered.stderrTail, "diagnostic");
+    assert.equal(recovered.handoffJson, '{"summary":"partial result"}');
+
     // Prune keeping 0 removes the completed run and cascades to attempts/verdicts/events.
     const pruned = store.pruneCompleted(0);
     assert.deepEqual(pruned, [runId]);

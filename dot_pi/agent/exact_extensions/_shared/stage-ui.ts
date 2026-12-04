@@ -1,7 +1,7 @@
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { qualifiedId } from "./model.ts";
-import type { ModelChoice } from "./pi-child.ts";
+import type { ChildActivity, ModelChoice } from "./pi-child.ts";
 
 export type Phase =
   | "startup"
@@ -22,6 +22,7 @@ export type EngineEvent =
       | { phase: Exclude<Phase, "recovery"> }
       | { phase: "recovery"; message: string }
     ))
+  | { type: "activity"; turn: number; tool?: string; toolStartedAt?: number; lastEventAt: number; lastError?: string }
   | { type: "recovery-status"; working: boolean; message: string }
   | { type: "skills"; labels: string[] }
   | { type: "task-progress"; progress: TaskProgress | undefined }
@@ -52,11 +53,23 @@ function truncateTitle(value: string): string {
 const phaseLabel = (phase: Phase) =>
   phase === "review" ? "Waiting for ARP review" : phase === "plan-review" ? "Reviewing plan" : phase;
 
+export function childActivityEvent(activity: ChildActivity): Extract<EngineEvent, { type: "activity" }> {
+  return {
+    type: "activity",
+    turn: activity.turn,
+    tool: activity.activeTool?.name,
+    toolStartedAt: activity.activeTool?.startedAt,
+    lastEventAt: activity.lastEventAt,
+    lastError: activity.lastError,
+  };
+}
+
 export function phaseDisplay(
   widget: (lines: string[] | undefined) => void,
   append: (summary: string) => void,
   notify: (message: string) => void,
   now = () => performance.now(),
+  { silenceMs = 120_000, toolMs = 180_000 } = {},
 ) {
   let warned = false;
   const present = (update: () => void) => {
@@ -74,14 +87,59 @@ export function phaseDisplay(
   let skills = "";
   let taskRow = "";
 
-  const freeze = (at: number) => {
-    if (active) totals.set(active.phase, (totals.get(active.phase) ?? 0) + at - active.at);
+  let activity: Extract<EngineEvent, { type: "activity" }> | undefined;
+  let recoveryWorking = false;
+  let recoveryChangedAt = 0;
+  let recoveryActiveMs = 0;
+  let recoveryWaitMs = 0;
+  let sawRecovery = false;
+
+  const recoveryTimes = (at: number) => {
+    const elapsed = active?.phase === "recovery" ? at - recoveryChangedAt : 0;
+    return {
+      working: recoveryActiveMs + (recoveryWorking ? elapsed : 0),
+      wait: recoveryWaitMs + (recoveryWorking ? 0 : elapsed),
+    };
   };
-  const history = () => [...totals].map(([phase, ms]) => `${phaseLabel(phase)} ${formatDuration(ms)}`).join(" · ");
+  const freezeRecovery = (at: number) => {
+    const { working, wait } = recoveryTimes(at);
+    recoveryActiveMs = working;
+    recoveryWaitMs = wait;
+    recoveryChangedAt = at;
+  };
+  const freeze = (at: number) => {
+    if (active?.phase === "recovery") freezeRecovery(at);
+    else if (active) totals.set(active.phase, (totals.get(active.phase) ?? 0) + at - active.at);
+  };
+  const history = (at: number) => {
+    const agent = new Map(totals);
+    if (active && active.phase !== "recovery") {
+      agent.set(active.phase, (agent.get(active.phase) ?? 0) + at - active.at);
+    }
+    const phases = [...agent].map(([phase, ms]) => `${phaseLabel(phase)} ${formatDuration(ms)}`).join(" · ");
+    const agentMs = [...agent.values()].reduce((sum, ms) => sum + ms, 0);
+    const { working, wait } = recoveryTimes(at);
+    return [
+      phases && `agent ${formatDuration(agentMs)} (${phases})`,
+      sawRecovery && `recovery ${formatDuration(working + wait)} (active ${formatDuration(working)} · wait ${formatDuration(wait)})`,
+    ].filter(Boolean).join(" | ");
+  };
   const tick = () => {
     if (!active) return;
-    const phaseRow = [`${label} · ${formatDuration(now() - active.at)}`, history()].filter(Boolean).join(" | ");
-    present(() => widget([phaseRow, skills, taskRow].filter(Boolean)));
+    const at = now();
+    const phaseRow = `${label} · ${formatDuration(at - active.at)} | ${history(at)}`;
+    let activityRow = "";
+    if (activity) {
+      const silence = Math.max(0, at - activity.lastEventAt);
+      const toolTime = activity.toolStartedAt === undefined ? 0 : at - activity.toolStartedAt;
+      const state = activity.tool
+        ? `running ${sanitizeControlChars(activity.tool, 40)} (${formatDuration(toolTime)})`
+        : `waiting on model (${formatDuration(silence)})`;
+      activityRow = `turn ${activity.turn} · ${state} · last event ${Math.floor(silence / 1000)}s ago`;
+      if (silence >= silenceMs || (activity.tool && toolTime >= toolMs)) activityRow += " [stalled?]";
+      if (activity.lastError) activityRow += ` · ${sanitizeControlChars(activity.lastError, 100)}`;
+    }
+    present(() => widget([phaseRow, activityRow, skills, taskRow].filter(Boolean)));
   };
 
   return {
@@ -103,6 +161,17 @@ export function phaseDisplay(
           present(() => notify(sanitizeControlChars(event.message)));
           return;
         case "recovery-status":
+          if (active?.phase === "recovery") {
+            freezeRecovery(now());
+            recoveryWorking = event.working;
+            tick();
+          }
+          return;
+        case "activity":
+          if (active && active.phase !== "recovery") {
+            activity = event;
+            tick();
+          }
           return;
         case "skills":
           skills = event.labels.length ? `skills: ${event.labels.join(", ")}` : "";
@@ -121,6 +190,12 @@ export function phaseDisplay(
         case "phase": {
           freeze(event.at);
           active = event;
+          activity = undefined;
+          if (event.phase === "recovery") {
+            sawRecovery = true;
+            recoveryWorking = false;
+            recoveryChangedAt = event.at;
+          }
           taskRow = "";
           if (event.phase === "execute" && event.slice) {
             label = `execute slice ${event.slice.number}: ${truncateTitle(event.slice.title)}`;
@@ -139,9 +214,11 @@ export function phaseDisplay(
     },
     finish(outcome: string) {
       clearInterval(interval);
-      freeze(now());
+      const at = now();
+      freeze(at);
+      active = undefined;
       try {
-        append([outcome, history()].filter(Boolean).join(" | "));
+        append([outcome, history(at)].filter(Boolean).join(" | "));
       } finally {
         present(() => widget(undefined));
       }

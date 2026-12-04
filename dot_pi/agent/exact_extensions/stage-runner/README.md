@@ -16,6 +16,11 @@ Use `--continue` at a clean completed slice boundary or when all execution tasks
 
 Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic/claude-opus-4-6:high`). The verify model must differ from all writers and the simplifier. Publication always requires interactive confirmation.
 
+## Live progress
+For an active child, the Stage Runner widget shows the turn count, the oldest running tool or time waiting on the model, and the age of the last Pi event. `[stalled?]` indicates 120 seconds without an event or 180 seconds in one tool call. It does not stop the child. The widget and the final summary report agent phase time separately from Rex recovery time. Recovery time shows active work and idle wait.
+
+`/stage-runner-inspect` and `stage_runner_inspect` show wall elapsed time for running attempts. For `execute`, `simplify`, and `verify`, Stage Runner also writes turn count, elapsed time at the last update, and `attempts.last_activity` to SQLite. Wall elapsed time continues to increase if the child stops sending events. Failed and recovered attempts retain the child timing and diagnostics.
+
 ## Debugging a failed run
 When an execute attempt reports a blocker and leaves a clean checkpoint, Stage Runner displays and records the full reason and next action.
 

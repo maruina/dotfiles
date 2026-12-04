@@ -63,6 +63,7 @@ export type AttemptRecord = {
   error: string | null;
   turns: number;
   elapsedMs: number;
+  lastActivity: string | null;
   startedAt: string;
   finishedAt: string | null;
 };
@@ -204,6 +205,7 @@ function rowToAttempt(row: Record<string, unknown>): AttemptRecord {
     error: (row.error as string | null) ?? null,
     turns: Number(row.turns ?? 0),
     elapsedMs: Number(row.elapsed_ms ?? 0),
+    lastActivity: (row.last_activity as string | null) ?? null,
     startedAt: String(row.started_at),
     finishedAt: (row.finished_at as string | null) ?? null,
   };
@@ -223,11 +225,16 @@ export class StageStore {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     }
     this.db = new DatabaseSync(dbPath);
-    this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec("PRAGMA foreign_keys = ON;");
-    this.db.exec(SCHEMA_SQL);
-    this.db.exec("PRAGMA user_version = 1;");
+    this.transaction(() => {
+      this.db.exec(SCHEMA_SQL);
+      if (!this.db.prepare("PRAGMA table_info(attempts)").all().some((column) => column.name === "last_activity")) {
+        this.db.exec("ALTER TABLE attempts ADD COLUMN last_activity TEXT");
+      }
+      this.db.exec("PRAGMA user_version = 1;");
+    });
     if (dbPath !== ":memory:") {
       for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
         if (fs.existsSync(file)) {
@@ -455,6 +462,12 @@ export class StageStore {
     return Number(res.lastInsertRowid);
   }
 
+  updateAttemptProgress(attemptId: number, progress: { turns: number; elapsedMs: number; lastActivity: string }): void {
+    this.db.prepare(
+      "UPDATE attempts SET turns = ?, elapsed_ms = ?, last_activity = ? WHERE id = ? AND status = 'running'",
+    ).run(progress.turns, progress.elapsedMs, progress.lastActivity, attemptId);
+  }
+
   finishAttempt(
     attemptId: number,
     update: {
@@ -473,7 +486,8 @@ export class StageStore {
       .prepare(
         `UPDATE attempts
          SET status = ?, head_after = ?, session_id = ?, session_file = ?,
-             handoff_json = ?, stderr_tail = ?, error = ?, turns = ?, elapsed_ms = ?, finished_at = ?
+             handoff_json = COALESCE(?, handoff_json), stderr_tail = COALESCE(?, stderr_tail),
+             error = COALESCE(?, error), turns = COALESCE(?, turns), elapsed_ms = COALESCE(?, elapsed_ms), finished_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -484,8 +498,8 @@ export class StageStore {
         update.handoff !== undefined ? JSON.stringify(update.handoff) : null,
         update.stderrTail ? update.stderrTail.slice(-16_384) : null,
         update.error ?? null,
-        update.turns ?? 0,
-        update.elapsedMs ?? 0,
+        update.turns ?? null,
+        update.elapsedMs ?? null,
         new Date().toISOString(),
         attemptId,
       );
@@ -575,11 +589,15 @@ export class StageStore {
 
     lines.push("", `${attemptLimit === undefined ? "Attempts" : "Recent attempts"} (${attempts.length}):`);
     for (const a of attempts) {
-      const sec = (a.elapsedMs / 1000).toFixed(1);
+      const elapsedMs = a.status === "running" ? Math.max(0, Date.now() - Date.parse(a.startedAt)) : a.elapsedMs;
+      const sec = (elapsedMs / 1000).toFixed(1);
       const headDiff = a.headAfter && a.headAfter !== a.headBefore
         ? `${a.headBefore.slice(0, 8)}->${a.headAfter.slice(0, 8)}`
         : a.headBefore.slice(0, 8);
       lines.push(`  #${a.id} ${a.stage}[${a.seq}] ${a.status} (${a.modelId}, ${sec}s, ${a.turns} turns, ${headDiff})`);
+      if (a.status === "running" && a.lastActivity) {
+        lines.push(`      last_activity at ${(a.elapsedMs / 1000).toFixed(1)}s: ${a.lastActivity}`);
+      }
       if (a.sessionFile) lines.push(`      session: pi --session '${a.sessionFile}'`);
       if (a.error) lines.push(`      error: ${a.error}`);
       if (a.handoffJson) {
@@ -590,7 +608,7 @@ export class StageStore {
           // Ignore malformed JSON.
         }
       }
-      if (a.stderrTail && (a.status === "failed" || a.status === "blocked")) {
+      if (a.stderrTail && (a.status === "failed" || a.status === "blocked" || a.status === "recovered")) {
         lines.push(`      stderr: ${a.stderrTail.slice(-300).replace(/\s+/g, " ")}`);
       }
     }

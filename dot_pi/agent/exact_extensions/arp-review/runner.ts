@@ -25,7 +25,7 @@ import {
 import { runChild, stageChildExtensions, type ModelChoice } from "../_shared/pi-child.ts";
 import { getProfile } from "../_shared/profile.ts";
 import { createPublisher } from "../_shared/publish.ts";
-import type { EngineEvent, Phase } from "../_shared/stage-ui.ts";
+import { childActivityEvent, type EngineEvent, type Phase } from "../_shared/stage-ui.ts";
 import { newRunId, StageStore } from "../stage-runner/store.ts";
 
 const execFileAsync = promisify(execFile);
@@ -353,6 +353,8 @@ export async function runArpReview(o: ArpReviewOptions): Promise<string> {
         idleMs: o.idleMs,
         wallMs: o.wallMs,
         signal: o.signal,
+        now,
+        onActivity: (activity) => o.onEvent(childActivityEvent(activity)),
         onSkills: (labels) => o.onEvent({ type: "skills", labels }),
       });
 

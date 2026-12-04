@@ -232,6 +232,7 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
     const text = fs.readFileSync(planFile, "utf8");
     if (mode === "execute-no-handoff") {
       // Exit cleanly without calling submit_stage_handoff so engine enters recovery.
+      process.stderr.write("fixture diagnostic\\n");
       emit({ type: "turn_end" });
       emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Forgot handoff" }] } });
       emit({ type: "agent_settled", aborted: false });
@@ -489,6 +490,42 @@ test("execute wall-clock timeout triggers 1x automatic session resume and comple
     const store = new StageStore(h.dbPath);
     assert.equal(store.getRun(runId)?.status, "completed");
     store.close();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("cancelling an active execute child retains its attempt telemetry", async () => {
+  const h = createHarness();
+  const controller = new AbortController();
+  try {
+    await assert.rejects(runPlan({
+      cwd: h.repoDir,
+      plan: h.planPath,
+      dbPath: h.dbPath,
+      runsDir: h.runsDir,
+      models: MODELS,
+      profilePath: h.profilePath,
+      executable: process.execPath,
+      prefix: [h.piBin],
+      env: { ...h.env, PI_STUB_MODE: "wall-timeout-once" },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+      confirm: async () => true,
+      onEvent: (event) => {
+        if (event.type === "activity" && event.turn === 1) controller.abort(new Error("Test cancellation"));
+      },
+    }), /Test cancellation/);
+    const store = new StageStore(h.dbPath, { readOnly: true });
+    try {
+      const attempt = store.listAttempts(store.getLatestRun()!.id)[0];
+      assert.equal(attempt.status, "failed");
+      assert.match(attempt.error ?? "", /cancelled/);
+      assert.equal(attempt.turns, 1);
+      assert.ok(attempt.elapsedMs > 0);
+      assert.ok(attempt.sessionFile?.endsWith(".jsonl"));
+    } finally {
+      store.close();
+    }
   } finally {
     h.cleanup();
   }
@@ -944,6 +981,20 @@ if (cmd === "whoami") {
         }),
       /Recovery used verifier model/,
     );
+    const store = new StageStore(h.dbPath, { readOnly: true });
+    try {
+      const run = store.getLatestRun()!;
+      const attempt = store.listAttempts(run.id).find((row) => row.stage === "execute");
+      assert.equal(attempt?.status, "failed");
+      assert.equal(attempt.turns, 1);
+      assert.ok(attempt.elapsedMs > 0);
+      assert.ok(attempt.sessionFile?.endsWith(".jsonl"));
+      assert.equal(attempt.stderrTail, "fixture diagnostic");
+      assert.match(attempt.error ?? "", /did not call submit_stage_handoff/);
+      assert.equal(attempt.lastActivity, "waiting on model");
+    } finally {
+      store.close();
+    }
   } finally {
     server.close();
     h.cleanup();

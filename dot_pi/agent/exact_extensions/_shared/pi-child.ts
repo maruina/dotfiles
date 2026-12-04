@@ -15,18 +15,53 @@ export function modelId(choice: ModelChoice): string {
   return qualifiedId(choice.provider, choice.id);
 }
 
-export class WallTimeoutError extends Error {
+type ChildTelemetry = {
+  sessionId: string;
+  sessionFile: string | undefined;
+  stderrTail: string;
+  elapsedMs: number;
+  turns: number;
+  lastError?: string;
+  transientError: boolean;
+};
+
+export class ChildRunError extends Error implements ChildTelemetry {
   readonly sessionId: string;
   readonly sessionFile: string | undefined;
+  readonly stderrTail: string;
+  readonly elapsedMs: number;
+  readonly turns: number;
+  readonly lastError?: string;
+  readonly transientError: boolean;
+
   readonly resumable: boolean;
 
-  constructor(sessionId: string, sessionFile: string | undefined, resumable: boolean) {
-    super(`wall-clock timeout; session ${sessionId || "unknown"}`);
-    this.sessionId = sessionId;
-    this.sessionFile = sessionFile;
+  constructor(message: string, telemetry: ChildTelemetry, resumable: boolean) {
+    super(message);
     this.resumable = resumable;
+    this.sessionId = telemetry.sessionId;
+    this.sessionFile = telemetry.sessionFile;
+    this.stderrTail = telemetry.stderrTail;
+    this.elapsedMs = telemetry.elapsedMs;
+    this.turns = telemetry.turns;
+    this.lastError = telemetry.lastError;
+    this.transientError = telemetry.transientError;
   }
 }
+
+export class WallTimeoutError extends ChildRunError {
+  constructor(telemetry: ChildTelemetry, resumable: boolean) {
+    super(`wall-clock timeout; session ${telemetry.sessionId || "unknown"}`, telemetry, resumable);
+  }
+}
+
+export type ChildActivity = {
+  turn: number;
+  activeTool?: { name: string; startedAt: number };
+  lastEventAt: number;
+  lastError?: string;
+  retrying?: { attempt: number; maxAttempts: number; delayMs: number };
+};
 
 export type ChildSpec<S extends HandoffStage = HandoffStage> = {
   cwd: string;
@@ -49,16 +84,13 @@ export type ChildSpec<S extends HandoffStage = HandoffStage> = {
   signal: AbortSignal;
   onSkills?: (labels: string[]) => void;
   onTurnEnd?: () => void;
+  onActivity?: (activity: ChildActivity) => void;
+  now?: () => number;
 };
 
-export type ChildResult<S extends HandoffStage = HandoffStage> = {
-  sessionId: string;
-  sessionFile: string | undefined;
+export type ChildResult<S extends HandoffStage = HandoffStage> = ChildTelemetry & {
   handoff: S extends HandoffStage ? HandoffPayloadFor<S> | undefined : undefined;
   lastText: string;
-  stderrTail: string;
-  elapsedMs: number;
-  turns: number;
 };
 
 function gatewayExtensionPath(env: NodeJS.ProcessEnv): string {
@@ -287,15 +319,17 @@ export async function runChild<S extends HandoffStage>(spec: ChildSpec<S>): Prom
   }
   args.push(spec.prompt);
 
-  const started = Date.now();
+  const now = spec.now ?? (() => performance.now());
+  const started = now();
   const child = spawn(spec.executable ?? "pi", args, {
     cwd: spec.cwd,
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-  const closed = new Promise<number | null>((resolve, reject) => {
-    child.once("error", reject);
+  let spawnError: Error | undefined;
+  const closed = new Promise<number | null>((resolve) => {
+    child.once("error", (error) => { spawnError = error; });
     child.once("close", resolve);
   });
 
@@ -324,6 +358,15 @@ export async function runChild<S extends HandoffStage>(spec: ChildSpec<S>): Prom
   let validStream = true;
   let turns = 0;
   let lastAssistant: unknown;
+  let lastError: string | undefined;
+  let retrying: ChildActivity["retrying"];
+  let lastEventAt = started;
+  let lastReportedAt = -Infinity;
+  const tools = new Map<string, NonNullable<ChildActivity["activeTool"]>>();
+  const report = () => {
+    lastReportedAt = lastEventAt;
+    spec.onActivity?.({ turn: turns, activeTool: tools.values().next().value, lastEventAt, lastError, retrying });
+  };
   let capturedHandoff: HandoffPayloadFor<S> | undefined;
   const pendingReads = new Map<string, string>();
   const skillLabels = new Set<string>();
@@ -333,6 +376,8 @@ export async function runChild<S extends HandoffStage>(spec: ChildSpec<S>): Prom
       try {
         for await (const event of parseNdjsonStream(child.stdout)) {
           idleTimer.refresh();
+          lastEventAt = now();
+          let transition = true;
           if (!sessionId) {
             if (event.type !== "session" || typeof event.id !== "string" || !event.id) {
               throw new Error("Missing session header in Pi JSON stream");
@@ -341,6 +386,9 @@ export async function runChild<S extends HandoffStage>(spec: ChildSpec<S>): Prom
           }
 
           if (event.type === "tool_execution_start") {
+            if (typeof event.toolCallId === "string" && typeof event.toolName === "string") {
+              tools.set(event.toolCallId, { name: event.toolName, startedAt: lastEventAt });
+            }
             if (spec.onSkills && skillLabels.size < 16 && event.toolName === "read" && typeof event.toolCallId === "string") {
               const file = (event.args as { path?: unknown } | undefined)?.path;
               if (typeof file === "string" && path.basename(file) === "SKILL.md") {
@@ -351,6 +399,7 @@ export async function runChild<S extends HandoffStage>(spec: ChildSpec<S>): Prom
               }
             }
           } else if (event.type === "tool_execution_end") {
+            if (typeof event.toolCallId === "string") tools.delete(event.toolCallId);
             if (spec.onSkills && event.toolName === "read" && typeof event.toolCallId === "string") {
               const key = createHash("sha256").update(event.toolCallId).digest("hex");
               const label = pendingReads.get(key);
@@ -371,13 +420,28 @@ export async function runChild<S extends HandoffStage>(spec: ChildSpec<S>): Prom
             lastAssistant = undefined;
           } else if (event.type === "message_end" && (event.message as { role?: unknown } | undefined)?.role === "assistant") {
             lastAssistant = event.message;
+            const message = event.message as { stopReason?: unknown; errorMessage?: unknown };
+            transition = message.stopReason === "error" && typeof message.errorMessage === "string";
+            if (transition) lastError = String(message.errorMessage);
+          } else if (event.type === "auto_retry_start") {
+            const { attempt, maxAttempts, delayMs, errorMessage } = event;
+            if (typeof attempt === "number" && typeof maxAttempts === "number" && typeof delayMs === "number") {
+              retrying = { attempt, maxAttempts, delayMs };
+            }
+            if (typeof errorMessage === "string") lastError = errorMessage;
+          } else if (event.type === "auto_retry_end") {
+            retrying = undefined;
+            if (event.success === true) lastError = undefined;
+            else if (event.success === false && typeof event.finalError === "string") lastError = event.finalError;
           } else if (event.type === "agent_settled") {
             settled = event.aborted === false;
           } else if (event.type === "turn_start") {
             turns++;
-          } else if (event.type === "turn_end") {
-            spec.onTurnEnd?.();
+          } else if (event.type !== "turn_end") {
+            transition = false;
           }
+          if (transition || lastEventAt - lastReportedAt >= 1_000) report();
+          if (event.type === "turn_end") spec.onTurnEnd?.();
         }
       } catch (error) {
         validStream = false;
@@ -388,30 +452,44 @@ export async function runChild<S extends HandoffStage>(spec: ChildSpec<S>): Prom
     const [exitCode] = await Promise.all([closed, streamTask]);
     const sessionFile = findSessionFile(spec.sessionDir, sessionId || undefined);
     const stderrTail = stderrBuf.toString("utf8").trim();
-
-    if (stopReason === "wall-clock timeout") {
-      throw new WallTimeoutError(sessionId, sessionFile, exitCode === 143 && validStream && Boolean(sessionId));
-    }
-    if (stopReason || exitCode !== 0 || !settled || !sessionId) {
-      const detail = stopReason || `Pi exited with code ${exitCode} (settled=${settled})`;
-      throw new Error(`${detail}; session ${sessionId || "unknown"}${stderrTail ? `; stderr: ${stderrTail.slice(-300)}` : ""}`);
-    }
-    spec.signal.throwIfAborted();
-
-    return {
+    const telemetry = {
       sessionId,
       sessionFile,
+      stderrTail,
+      elapsedMs: now() - started,
+      turns,
+      lastError,
+      // deliberate: Pi exposes text, not a transport error code. Prefer structured codes if Pi adds them.
+      transientError: /\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|fetch failed|connection error|429|5\d\d)\b/i.test(lastError ?? ""),
+    };
+
+    if (stopReason === "wall-clock timeout") {
+      throw new WallTimeoutError(telemetry, exitCode === 143 && validStream && Boolean(sessionId));
+    }
+    if (stopReason || spawnError || exitCode !== 0 || !settled || !sessionId) {
+      const detail = stopReason || spawnError?.message || `Pi exited with code ${exitCode} (settled=${settled})`;
+      throw new ChildRunError(
+        `${detail}; session ${sessionId || "unknown"}${stderrTail ? `; stderr: ${stderrTail.slice(-300)}` : ""}`,
+        telemetry,
+        validStream && Boolean(sessionId) && Boolean(sessionFile) && stopReason !== "cancelled" && stopReason !== "inactivity timeout",
+      );
+    }
+
+    return {
+      ...telemetry,
       handoff: capturedHandoff as ChildResult<S>["handoff"],
       lastText: extractAssistantText(lastAssistant),
-      stderrTail,
-      elapsedMs: Date.now() - started,
-      turns,
     };
   } finally {
-    if (skillLabels.size > 0) spec.onSkills?.([]);
     clearTimeout(idleTimer);
     clearTimeout(wallTimer);
     clearTimeout(killTimer);
     spec.signal.removeEventListener("abort", onAbort);
+    if (tools.size || retrying) {
+      tools.clear();
+      retrying = undefined;
+      report();
+    }
+    if (skillLabels.size > 0) spec.onSkills?.([]);
   }
 }

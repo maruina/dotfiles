@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import stageRunner, { defaultStatePaths } from "./index.ts";
 import { newRunId, StageStore } from "./store.ts";
@@ -65,6 +66,34 @@ test("stage_runner_inspect distinguishes a live recovery commit from the checkpo
     assert.ok(report.includes(`Live worktree HEAD: ${live} (differs from checkpoint)`));
     assert.match(report, /Execute child did not call submit_stage_handoff/);
     assert.equal(await inspect({}), report);
+
+    const running = store.startAttempt({ runId: id, stage: "execute", seq: 2, modelId: "test/test", headBefore: live });
+    const sql = new DatabaseSync(dbPath);
+    try {
+      sql.prepare("UPDATE attempts SET started_at = ? WHERE id = ?").run(new Date(Date.now() - 45_000).toISOString(), running);
+      store.updateAttemptProgress(running, { turns: 3, elapsedMs: 2_000, lastActivity: "running bash" });
+      const progress = await inspect({ run_id: id });
+      assert.match(progress, /execute\[2\] running \(test\/test, 4[5-9]\.\ds, 3 turns/);
+      assert.match(progress, /last_activity at 2\.0s: running bash/);
+
+      sql.exec("ALTER TABLE attempts DROP COLUMN last_activity");
+      assert.match(await inspect({ run_id: id }), /3 turns/);
+      assert.equal(sql.prepare("PRAGMA table_info(attempts)").all().some((c) => c.name === "last_activity"), false);
+      for (let i = 0; i < 2; i++) {
+        const upgraded = new StageStore(dbPath);
+        try {
+          const attempt = upgraded.listAttempts(id).at(-1)!;
+          assert.equal(attempt.turns, 3);
+          assert.equal(attempt.lastActivity, null);
+          assert.equal(sql.prepare("PRAGMA table_info(attempts)").all().filter((c) => c.name === "last_activity").length, 1);
+        } finally {
+          upgraded.close();
+        }
+      }
+    } finally {
+      sql.close();
+      fs.chmodSync(dbPath, 0o640);
+    }
     assert.equal(store.getRun(id)?.currentHead, checkpoint);
     assert.equal(git("rev-parse", "HEAD"), live);
     assert.equal(fs.statSync(dbPath).mode & 0o777, 0o640);

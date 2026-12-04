@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { createGit, runGitAsync } from "../_shared/git.ts";
 import type { PlanReviewFinding, PlanReviewHandoff } from "../_shared/handoff.ts";
 import { modelId, readSessionInfo, runChild, stageChildExtensions, type ModelChoice } from "../_shared/pi-child.ts";
-import { splitModelSpec, type EngineEvent } from "../_shared/stage-ui.ts";
+import { childActivityEvent, splitModelSpec, type EngineEvent } from "../_shared/stage-ui.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -277,7 +277,8 @@ export async function runPlanReview(o: PlanReviewOptions): Promise<PlanReviewRes
   const sessionDir = path.join(o.runsDir, runId, "sessions");
   fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   o.onEvent({ type: "run-start", runId });
-  o.onEvent({ type: "phase", phase: "plan-review", at: performance.now() });
+  const now = () => performance.now();
+  o.onEvent({ type: "phase", phase: "plan-review", at: now() });
 
   const result = await runChild({
     cwd: target.root,
@@ -293,6 +294,8 @@ export async function runPlanReview(o: PlanReviewOptions): Promise<PlanReviewRes
     idleMs: o.idleMs,
     wallMs: o.wallMs,
     signal: o.signal,
+    now,
+    onActivity: (activity) => o.onEvent(childActivityEvent(activity)),
     onSkills: (labels) => o.onEvent({ type: "skills", labels }),
   });
 

@@ -15,7 +15,10 @@ import {
 import { createGit, isDefaultBranch, type GitClient } from "../_shared/git.ts";
 import { scrubbedGhEnv } from "../_shared/github.ts";
 import {
+  ChildRunError,
   DEFAULT_WALL_MS,
+  type ChildActivity,
+  type ChildResult,
   findSessionFile,
   modelId,
   readSessionInfo,
@@ -29,7 +32,7 @@ import {
   type PublishedPr,
   type Publisher,
 } from "../_shared/publish.ts";
-import { safeText, sanitizeControlChars, type EngineEvent, type Phase, type PlanSlice } from "../_shared/stage-ui.ts";
+import { childActivityEvent, safeText, sanitizeControlChars, type EngineEvent, type Phase, type PlanSlice } from "../_shared/stage-ui.ts";
 import { DraftError, preparePrDraft } from "./draft.ts";
 import { activeSlice, completedTasks, preflight, preflightContinue, sliceBoundary, sliceTaskProgress, unchecked, unfencedLines } from "./plan.ts";
 import { buildRecoveryArgv, openRecoveryPane } from "./recovery.ts";
@@ -165,6 +168,56 @@ function buildStagePrompt(
   return `/${stage} ${quoteArg(ctx.planPath)}${writersFlags}${simplifyFlag}${rules}${arpContext}`;
 }
 
+function attemptProgress(ctx: StageContext, attemptId: number, onTurnEnd?: () => void, prior?: ChildRunError) {
+  const started = ctx.now();
+  let activity: ChildActivity | undefined;
+  let persisted: ChildActivity | undefined;
+  let lastWrite = -Infinity;
+  const persist = () => {
+    if (!activity || persisted === activity) return;
+    lastWrite = ctx.now();
+    const tool = activity.activeTool?.name;
+    const state = tool ? `running ${tool}` : activity.retrying ? `retry ${activity.retrying.attempt}/${activity.retrying.maxAttempts}` : "waiting on model";
+    const detail = activity.lastError ? `${state}: ${activity.lastError}` : state;
+    ctx.store.updateAttemptProgress(attemptId, {
+      turns: (prior?.turns ?? 0) + activity.turn,
+      elapsedMs: (prior?.elapsedMs ?? 0) + Math.max(0, activity.lastEventAt - started),
+      lastActivity: sanitizeControlChars(detail, 300),
+    });
+    persisted = activity;
+  };
+  return {
+    now: ctx.now,
+    onActivity(next: ChildActivity) {
+      activity = next;
+      ctx.emit(childActivityEvent(next));
+      if (ctx.now() - lastWrite >= 5_000) persist();
+    },
+    onTurnEnd() {
+      persist();
+      onTurnEnd?.();
+    },
+  };
+}
+
+function missingHandoff(label: string, result: ChildResult): string {
+  const suffix = result.lastError ? `; child error: ${safeText(result.lastError)}`
+    : result.lastText ? `; last reply: ${safeText(result.lastText)}` : "";
+  return `${label} did not call submit_stage_handoff${suffix}`;
+}
+
+function failedChild(error: Error, result?: ChildResult | ChildRunError) {
+  const telemetry = error instanceof ChildRunError ? error : result;
+  return {
+    error: error.message,
+    sessionId: telemetry?.sessionId || null,
+    sessionFile: telemetry?.sessionFile,
+    stderrTail: telemetry?.stderrTail,
+    turns: telemetry?.turns,
+    elapsedMs: telemetry?.elapsedMs,
+  };
+}
+
 async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<StageOutcome> {
   ctx.signal.throwIfAborted();
   const prevHead = await ctx.git.head();
@@ -206,10 +259,10 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
 
   const prompt = buildStagePrompt("execute", ctx, run, prevHead, slice);
   let timeoutMessage: string | undefined;
-  let lastSessionId: string | undefined;
+  let result: ChildResult<"execute"> | undefined;
+  let timeout: WallTimeoutError | undefined;
 
   try {
-    let result;
     try {
       result = await runChild({
         cwd: ctx.cwd,
@@ -225,15 +278,15 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
         wallMs: ctx.options.wallMs,
         signal: ctx.signal,
         onSkills: (labels) => ctx.emit({ type: "skills", labels }),
-        onTurnEnd,
+        ...attemptProgress(ctx, attemptId, onTurnEnd),
       });
     } catch (error) {
-      ctx.signal.throwIfAborted();
       if (!(error instanceof WallTimeoutError)) throw error;
+      timeout = error;
+      ctx.signal.throwIfAborted();
       const limitMs = ctx.options.wallMs ?? DEFAULT_WALL_MS;
       const limitLabel = limitMs % 60_000 === 0 ? `${limitMs / 60_000}-minute` : `${limitMs / 1000}-second`;
       timeoutMessage = `Execute slice ${executeSliceNumber} reached its ${limitLabel} wall-clock limit.`;
-      lastSessionId = error.sessionId || undefined;
       if (!error.resumable || !error.sessionFile) throw error;
 
       // Verify saved session model provenance and branch before 1x automatic resume.
@@ -272,21 +325,19 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
         wallMs: ctx.options.wallMs,
         signal: ctx.signal,
         onSkills: (labels) => ctx.emit({ type: "skills", labels }),
-        onTurnEnd,
+        ...attemptProgress(ctx, attemptId, onTurnEnd, error),
       });
+      result.turns += error.turns;
+      result.elapsedMs += error.elapsedMs;
+      result.stderrTail ||= error.stderrTail;
       const resumedInfo = readSessionInfo(sessionDir, ctx.cwd, saved.sessionId);
       if (!executeMatches(resumedInfo.models)) {
         throw new Error("Automatic resume session used an unexpected model");
       }
     }
 
-    lastSessionId = result.sessionId;
     const handoff = result.handoff;
-    if (!handoff) {
-      throw new Error(
-        `Execute child did not call submit_stage_handoff${result.lastText ? `; last reply: ${safeText(result.lastText)}` : ""}`,
-      );
-    }
+    if (!handoff) throw new Error(missingHandoff("Execute child", result));
 
     const head = await ctx.git.head();
     if (handoff.status === "blocked" && head === prevHead && (await ctx.git.isClean()) && (await ctx.git.branch()) === run.branch) {
@@ -344,13 +395,17 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
       writers,
     };
   } catch (error) {
-    ctx.signal.throwIfAborted();
     const err = error instanceof Error ? error : new Error(String(error));
-    ctx.store.finishAttempt(attemptId, {
-      status: "failed",
-      sessionId: lastSessionId ?? null,
-      error: err.message,
-    });
+    const telemetry = failedChild(err, result ?? timeout);
+    if (timeout && err instanceof ChildRunError && err !== timeout) {
+      telemetry.turns = timeout.turns + err.turns;
+      telemetry.elapsedMs = timeout.elapsedMs + err.elapsedMs;
+      telemetry.sessionId ||= timeout.sessionId || null;
+      telemetry.sessionFile ??= timeout.sessionFile;
+      telemetry.stderrTail ||= timeout.stderrTail;
+    }
+    ctx.store.finishAttempt(attemptId, { status: "failed", ...telemetry });
+    ctx.signal.throwIfAborted();
     return {
       kind: "recover",
       stage: "execute",
@@ -359,7 +414,7 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
       attemptId,
       prevHead,
       sessionDir,
-      sessionId: lastSessionId,
+      sessionId: telemetry.sessionId ?? undefined,
       timeoutMessage,
     };
   }
@@ -380,9 +435,9 @@ async function runSimplifyStage(ctx: StageContext, run: RunRecord): Promise<Stag
     headBefore: prevHead,
   });
 
-  let lastSessionId: string | undefined;
+  let result: ChildResult<"simplify"> | undefined;
   try {
-    const result = await runChild({
+    result = await runChild({
       cwd: ctx.cwd,
       model: ctx.options.models.simplify,
       prompt: buildStagePrompt("simplify", ctx, run, prevHead),
@@ -396,14 +451,10 @@ async function runSimplifyStage(ctx: StageContext, run: RunRecord): Promise<Stag
       wallMs: ctx.options.wallMs,
       signal: ctx.signal,
       onSkills: (labels) => ctx.emit({ type: "skills", labels }),
+      ...attemptProgress(ctx, attemptId),
     });
-    lastSessionId = result.sessionId;
     const handoff = result.handoff;
-    if (!handoff) {
-      throw new Error(
-        `Simplify child did not call submit_stage_handoff${result.lastText ? `; last reply: ${safeText(result.lastText)}` : ""}`,
-      );
-    }
+    if (!handoff) throw new Error(missingHandoff("Simplify child", result));
     if (handoff.status !== "success") {
       throw new Error(`Simplify returned ${handoff.status}: ${JSON.stringify(handoff)}`);
     }
@@ -429,13 +480,10 @@ async function runSimplifyStage(ctx: StageContext, run: RunRecord): Promise<Stag
       simplifiedBy: modelId(ctx.options.models.simplify),
     };
   } catch (error) {
-    ctx.signal.throwIfAborted();
     const err = error instanceof Error ? error : new Error(String(error));
-    ctx.store.finishAttempt(attemptId, {
-      status: "failed",
-      sessionId: lastSessionId ?? null,
-      error: err.message,
-    });
+    const telemetry = failedChild(err, result);
+    ctx.store.finishAttempt(attemptId, { status: "failed", ...telemetry });
+    ctx.signal.throwIfAborted();
     return {
       kind: "recover",
       stage: "simplify",
@@ -444,7 +492,7 @@ async function runSimplifyStage(ctx: StageContext, run: RunRecord): Promise<Stag
       attemptId,
       prevHead,
       sessionDir,
-      sessionId: lastSessionId,
+      sessionId: telemetry.sessionId ?? undefined,
     };
   }
 }
@@ -475,9 +523,9 @@ async function runVerifyStage(ctx: StageContext, run: RunRecord): Promise<StageO
   });
 
   let snapshotOk = false;
-  let lastSessionId: string | undefined;
+  let result: ChildResult<"verify"> | undefined;
   try {
-    const result = await runChild({
+    result = await runChild({
       cwd: ctx.cwd,
       model: ctx.options.models.verify,
       prompt: buildStagePrompt("verify", ctx, run, prevHead),
@@ -492,8 +540,8 @@ async function runVerifyStage(ctx: StageContext, run: RunRecord): Promise<StageO
       wallMs: ctx.options.wallMs,
       signal: ctx.signal,
       onSkills: (labels) => ctx.emit({ type: "skills", labels }),
+      ...attemptProgress(ctx, attemptId),
     });
-    lastSessionId = result.sessionId;
 
     // Enforce read-only invariant before accepting any verdict.
     const [headAfter, cleanAfter, branchAfter] = await Promise.all([
@@ -507,11 +555,7 @@ async function runVerifyStage(ctx: StageContext, run: RunRecord): Promise<StageO
     snapshotOk = true;
 
     const handoff = result.handoff;
-    if (!handoff) {
-      throw new Error(
-        `Verifier did not call submit_stage_handoff${result.lastText ? `; last reply: ${safeText(result.lastText)}` : ""}`,
-      );
-    }
+    if (!handoff) throw new Error(missingHandoff("Verifier", result));
 
     ctx.store.recordVerdict(prevHead, ctx.runId, handoff.status);
     ctx.store.updateRun(ctx.runId, { nextStage: null });
@@ -553,13 +597,9 @@ async function runVerifyStage(ctx: StageContext, run: RunRecord): Promise<StageO
     });
     return { kind: "publish", head: prevHead, verificationJson: JSON.stringify(handoff, null, 2) + "\n" };
   } catch (error) {
-    ctx.signal.throwIfAborted();
     const err = error instanceof Error ? error : new Error(String(error));
-    ctx.store.finishAttempt(attemptId, {
-      status: "failed",
-      sessionId: lastSessionId ?? null,
-      error: err.message,
-    });
+    ctx.store.finishAttempt(attemptId, { status: "failed", ...failedChild(err, result) });
+    ctx.signal.throwIfAborted();
     if (!snapshotOk || ctx.pendingArp || nextVerifies >= 3) throw err;
     ctx.store.recordVerdict(prevHead, ctx.runId, "INVALIDATED");
     ctx.store.updateRun(ctx.runId, { nextStage: null });
@@ -640,6 +680,7 @@ async function handleRecovery(
       ctx.store.appendEvent(ctx.runId, "recovery_status", { stage: rec.stage, working });
     },
   });
+  ctx.emit({ type: "recovery-status", working: false, message: recoveryMessage });
 
   await ctx.assertClean();
   const saved = readSessionInfo(rec.sessionDir, ctx.cwd, rec.freshWriter ? undefined : rec.sessionId);
@@ -832,6 +873,8 @@ async function runPublishAndArp(
       idleMs: ctx.options.idleMs,
       wallMs: ctx.options.wallMs,
       signal: ctx.signal,
+      now: ctx.now,
+      onActivity: (activity) => ctx.emit(childActivityEvent(activity)),
       onSkills: (labels) => ctx.emit({ type: "skills", labels }),
     });
 

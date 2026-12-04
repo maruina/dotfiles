@@ -22,7 +22,7 @@ import {
   type EngineEvent,
 } from "../_shared/stage-ui.ts";
 import { formatDoctorReport, runDoctor } from "./doctor.ts";
-import { inspectResume, resumePlan, runPlan } from "./engine.ts";
+import { ExecuteBlockedError, inspectResume, resumePlan, runPlan } from "./engine.ts";
 import { extractPlanWriters } from "./plan.ts";
 import { RUN_ID_PATTERN, StageStore, type ResumableStage, type StageModels } from "./store.ts";
 
@@ -261,7 +261,9 @@ export default function stageRunner(pi: ExtensionAPI): void {
         state = controller.signal.aborted || declined ? "clear" : "error";
         outcome = state === "clear" ? "Run canceled." : "Run stopped. Run /stage-runner-inspect for details.";
         if (shuttingDown) return;
-        const reason = safeText(error, error instanceof ArpOperatorError ? 4096 : 1024);
+        const reason = error instanceof ExecuteBlockedError
+          ? error.message
+          : safeText(error, error instanceof ArpOperatorError ? 4096 : 1024);
         ctx.ui.notify(reason, "error");
       })
       .finally(() => {

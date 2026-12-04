@@ -17,6 +17,8 @@ Use `--continue` at a clean completed slice boundary or when all execution tasks
 Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic/claude-opus-4-6:high`). The verify model must differ from all writers and the simplifier. Publication always requires interactive confirmation.
 
 ## Debugging a failed run
+When an execute attempt reports a blocker and leaves a clean checkpoint, Stage Runner displays and records the full reason and next action.
+
 1. Run `/stage-runner-inspect` (or `/stage-runner-inspect <run-id>`) in Pi. The agent can call the read-only `stage_runner_inspect` tool with an optional `run_id` to see up to 20 recent attempts. Both reports distinguish the saved checkpoint SHA from the recorded worktree's live HEAD. Neither changes the checkpoint or resumes the run.
 2. Inspect the failed attempt's `error`, `stderr`, and `session: pi --session '<file>'` line.
 3. For ad-hoc queries against the SQLite store:

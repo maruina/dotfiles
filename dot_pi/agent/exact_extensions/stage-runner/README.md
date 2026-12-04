@@ -1,7 +1,7 @@
 # Stage Runner
 Run a committed `plan.md` autonomously through execution, simplification, independent verification, GitHub publication, and (in the work profile for `ddoghq/*` and `ddoghq-sandbox/*`) Agentic Review Platform (ARP) review and settlement.
 
-Standalone PR review lives in the separate `arp-review/` extension (`/arp-review`). Independent review of a committed `plan.md` lives in the separate `plan-review/` extension (`/plan-review`). When there are no Critical or High findings, `/plan-review` adds one completion entry to the transcript. The entry shows the finding counts and elapsed review time, followed by a multiline reviewer summary preview and the `/stage-runner` command on its own line.
+Standalone PR review lives in the separate `arp-review/` extension (`/arp-review`). Independent review of a committed `plan.md` lives in the separate `plan-review/` extension (`/plan-review`). When there are no Critical or High findings, `/plan-review` adds one completion entry to the transcript. The entry shows the finding counts and elapsed review time, followed by the full reviewer summary and the `/stage-runner` command on its own line.
 
 ## Commands
 - `/stage-runner <plan-path> [--base <branch>] [--continue] [--execute <m>] [--simplify <m>] [--verify <m>]` — execute a committed plan, simplify once, verify independently, and publish the verified commit. You can start from `main` with an absolute path to the plan in the feature worktree.

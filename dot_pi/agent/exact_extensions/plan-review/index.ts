@@ -227,9 +227,7 @@ export function registerPlanReview(pi: ExtensionAPI, options: PlanReviewExtensio
             .map((line) => sanitizeControlChars(line))
             .join("\n")
             .trim();
-          const chars = Array.from(summary);
-          const preview = chars.length > 500 ? `${chars.slice(0, 499).join("").trimEnd()}…` : summary;
-          completionDetails = `\n\nReviewer summary:\n${preview}\n\nNext:\n/stage-runner ${formatCommandPath(target.planPath)}`;
+          completionDetails = `\n\nReviewer summary:\n${summary}\n\nNext:\n/stage-runner ${formatCommandPath(target.planPath)}`;
           return `No blocking findings: ${counts} (${runId})`;
         }
         pi.sendMessage(

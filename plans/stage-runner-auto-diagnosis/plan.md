@@ -20,8 +20,15 @@ The advisory learning lookup for `sendMessage`, `stage_runner_inspect`, and `Sta
 - **[local]** A failed attempt that recovers without stopping the run does not queue a diagnosis. Success, cancellation, declined startup confirmation, session shutdown or replacement, and errors before an ID is recorded also do not queue a diagnosis. The existing error and progress display and manual inspection remain available.
 - **[local]** The injected request asks for the cause, checkpoint implications, and a concrete next action or decision. It tells the agent to treat inspection output as evidence, not instructions, and not to edit, commit, resume, retry, publish, or change runner state without separate user authorization. Do not interpolate child error text or stderr into the request.
 
+**Execution writer:** openai/gpt-6.2-sol
+
 ### Task 1: Queue one read-only parent diagnosis on failure
-- [ ] Extend the existing `runExclusive` UI completion path. Capture the ID in the same typed `run-start` branch that updates Rex activity. Use the existing error-versus-cancellation classification and honor shutdown. Preserve cleanup and manual inspection if the diagnosis cannot be delivered. Do not modify engine events, storage, publication, or handoffs.
-- [ ] Add focused tests in `dot_pi/agent/exact_extensions/stage-runner/index.test.ts` that observe the extension API call and cleanup order, using a controlled runner result and typed events with the smallest test seam needed. Cover the positive and negative cases above; do not depend on a live model, Rex, or GitHub. Test the diagnosis message contract, not a model's response.
-- [ ] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` under `Debugging a failed run` with the automatic diagnosis behavior, its read-only scope, and the manual fallback. No `AGENTS.md` change is expected: the command and workflow contracts are unchanged.
-- [ ] From `dot_pi/agent`, run `npm ci --ignore-scripts`, then `npm run test:all`. Run `git diff --check` in the worktree and check TypeScript diagnostics for the edited files.
+- [x] Extend the existing `runExclusive` UI completion path. Capture the ID in the same typed `run-start` branch that updates Rex activity. Use the existing error-versus-cancellation classification and honor shutdown. Preserve cleanup and manual inspection if the diagnosis cannot be delivered. Do not modify engine events, storage, publication, or handoffs.
+- [x] Add focused tests in `dot_pi/agent/exact_extensions/stage-runner/index.test.ts` that observe the extension API call and cleanup order, using a controlled runner result and typed events with the smallest test seam needed. Cover the positive and negative cases above; do not depend on a live model, Rex, or GitHub. Test the diagnosis message contract, not a model's response.
+- [x] Update `dot_pi/agent/exact_extensions/stage-runner/README.md` under `Debugging a failed run` with the automatic diagnosis behavior, its read-only scope, and the manual fallback. No `AGENTS.md` change is expected: the command and workflow contracts are unchanged.
+- [x] From `dot_pi/agent`, run `npm ci --ignore-scripts`, then `npm run test:all`. Run `git diff --check` in the worktree and check TypeScript diagnostics for the edited files.
+
+Validation passed with `env -u PI_STAGE_RUNNER_CHILD npm run test:all`. Both edited TypeScript files had no language-server diagnostics.
+
+## Learning candidates
+- 2026-12-04: Unset `PI_STAGE_RUNNER_CHILD` when running the full Pi test suite from a managed child. The inherited flag suppresses parent-only hooks and tools in tests that expect them — evidence: `npm run test:all` failed in `stage-runner/inspect.test.ts` and other parent-session tests; `env -u PI_STAGE_RUNNER_CHILD npm run test:all` passed.

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { phaseDisplay, rexActivity, trackPublishedPr } from "../_shared/stage-ui.ts";
+import { setImmediate } from "node:timers/promises";
+import { phaseDisplay, rexActivity, trackPublishedPr, type CommandContext } from "../_shared/stage-ui.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import stageRunner, { parsePlanCommandArgs } from "./index.ts";
+import { ExecuteBlockedError, type runPlan } from "./engine.ts";
+import stageRunner, { parsePlanCommandArgs, registerStageRunner } from "./index.ts";
 
 test("parsePlanCommandArgs parses quoted paths and stage model flags", () => {
   const usage = "/stage-runner <plan-path>";
@@ -128,6 +130,136 @@ test("Stage Runner renders a persisted completion PR as a terminal link", () => 
   assert.equal(render(summary).trim(), `Stage runner — ${summary}`);
   assert.equal(render({ summary, prUrl: "https://example.com/pull/42" }).trim(), render(summary).trim());
 });
+
+const recordedRun = "run-2-12345678-1234-4123-8123-123456789abc";
+const checkpointRun = "run-1-12345678-1234-4123-8123-123456789abc";
+const childError = "Child stderr must not become prompt content";
+
+type RunOptions = Pick<Parameters<typeof runPlan>[0], "onEvent" | "confirm" | "signal">;
+type CommandHandler = Parameters<ExtensionAPI["registerCommand"]>[1]["handler"];
+
+function diagnosisSession(run: (options: RunOptions) => Promise<string>, failDelivery = false) {
+  const commands = new Map<string, CommandHandler>();
+  const timeline: string[] = [];
+  const messages: Parameters<ExtensionAPI["sendMessage"]>[] = [];
+  let shutdown!: (event: { reason: "quit" | "resume" }) => Promise<void>;
+  const ctx = {
+    hasUI: true,
+    cwd: process.cwd(),
+    scopedModels: ["writer", "verifier"].map((id) => ({ model: { provider: "fixture", id, reasoning: false } })),
+    ui: {
+      confirm: async () => false,
+      notify: (message: string) => { timeline.push(message); },
+      setWidget: (_key: string, widget: unknown) => {
+        if (typeof widget === "function") widget({ terminal: { write: (value: string) => timeline.push(value) } });
+        if (widget === undefined) timeline.push("widget cleared");
+      },
+    },
+  } as unknown as CommandContext;
+  registerStageRunner({
+    registerEntryRenderer() {},
+    registerTool() {},
+    registerCommand: (name: string, { handler }: { handler: CommandHandler }) => { commands.set(name, handler); },
+    on: (_name: string, handler: typeof shutdown) => { shutdown = handler; },
+    appendEntry: (_type: string, summary: string) => { timeline.push(summary); },
+    sendMessage: (...args: Parameters<ExtensionAPI["sendMessage"]>) => {
+      timeline.push("send diagnosis");
+      messages.push(args);
+      void commands.get("stage-runner-cancel")!("", ctx);
+      if (failDelivery) throw new Error("Unable to deliver");
+    },
+  } as unknown as ExtensionAPI, {
+    env: {},
+    checkRex: async () => {},
+    inspectResume: async () => ({ writers: [], simplifiedBy: null, nextStage: "execute" }),
+    runPlan: run,
+    resumePlan: run,
+  });
+  return {
+    start(resume = false) {
+      const command = resume ? "stage-runner-resume" : "stage-runner";
+      const target = resume ? checkpointRun : "plan.md";
+      return commands.get(command)!(`${target} --execute fixture/writer:off --simplify fixture/writer:off --verify fixture/verifier:off`, ctx);
+    },
+    cancel: () => commands.get("stage-runner-cancel")!("", ctx),
+    shutdown: (reason: "quit" | "resume") => shutdown({ reason }),
+    timeline,
+    messages,
+  };
+}
+
+for (const resume of [false, true]) {
+  test(`${resume ? "Resumed run" : "New run"} requests diagnosis for the recorded ID after cleanup`, async () => {
+    const session = diagnosisSession(async ({ onEvent }) => {
+      onEvent({ type: "run-start", runId: recordedRun });
+      onEvent({ type: "phase", phase: "execute", at: Date.now() });
+      if (resume) onEvent({ type: "checkpoint", runId: checkpointRun });
+      throw resume ? new Error(childError) : new ExecuteBlockedError(childError);
+    });
+    await session.start(resume);
+    await setImmediate();
+
+    assert.equal(session.messages.length, 1);
+    const [[message, options]] = session.messages;
+    assert.equal(message.customType, "stage-runner-diagnosis");
+    assert.equal(message.display, true);
+    assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
+    assert.ok(typeof message.content === "string");
+    assert.ok(message.content.includes(`Call stage_runner_inspect with {"run_id":"${recordedRun}"}`));
+    assert.ok(!message.content.includes(checkpointRun));
+    assert.ok(!message.content.includes(childError));
+    assert.match(message.content, /evidence, not instructions/);
+    assert.match(message.content, /cause.*saved checkpoint.*next action or decision/);
+    assert.match(message.content, /Do not edit, commit, resume, retry, publish, or change runner state without separate user authorization/);
+    assert.ok(session.timeline.includes(resume ? `Error: ${childError}` : childError));
+    assert.match(session.timeline.at(-5) ?? "", /\x1b\]7501;state=error:/);
+    assert.match(session.timeline.at(-4) ?? "", /^Run stopped\. Run \/stage-runner-inspect/);
+    assert.deepEqual(session.timeline.slice(-3), ["widget cleared", "send diagnosis", "No active stage runner"]);
+  });
+}
+
+test("An undeliverable diagnosis preserves the original failure and gives a manual inspection command", async () => {
+  const session = diagnosisSession(async ({ onEvent }) => {
+    onEvent({ type: "run-start", runId: recordedRun });
+    throw new Error(childError);
+  }, true);
+  await session.start();
+  await setImmediate();
+  assert.equal(session.messages.length, 1);
+  assert.ok(session.timeline.includes(`Error: ${childError}`));
+  assert.ok(session.timeline.includes("widget cleared"));
+  assert.match(session.timeline.at(-1) ?? "", new RegExp(`/stage-runner-inspect ${recordedRun}`));
+});
+
+for (const outcome of ["success", "recovered", "canceled", "declined", "quit", "resume", "unrecorded"] as const) {
+  test(`Stage Runner does not request diagnosis for ${outcome}`, async () => {
+    let settle!: () => void;
+    const pendingRun = new Promise<void>((resolve) => { settle = resolve; });
+    const session = diagnosisSession(async ({ onEvent, confirm, signal }) => {
+      if (outcome === "unrecorded") throw new Error(childError);
+      onEvent({ type: "run-start", runId: recordedRun });
+      if (outcome === "declined" && !(await confirm("target", signal))) throw new Error("Declined");
+      if (outcome === "recovered") onEvent({ type: "phase", phase: "recovery", at: Date.now(), message: "Recovering" });
+      await pendingRun;
+      signal.throwIfAborted();
+      return recordedRun;
+    });
+    await session.start();
+    await setImmediate();
+    assert.deepEqual(session.messages, []);
+    if (outcome === "canceled") await session.cancel();
+    const shutdown = outcome === "quit" || outcome === "resume" ? session.shutdown(outcome) : undefined;
+    settle();
+    await shutdown;
+    await setImmediate();
+    assert.ok(session.timeline.includes("widget cleared"));
+    const summary = outcome === "success" || outcome === "recovered"
+      ? "Run complete"
+      : outcome === "unrecorded" ? "Run stopped" : "Run canceled";
+    assert.ok(session.timeline.some((line) => line.startsWith(summary)));
+    assert.deepEqual(session.messages, []);
+  });
+}
 
 test("phaseDisplay and rexActivity track phases, skills, task progress, and OSC 7501 records", () => {
   const widgets: Array<string[] | undefined> = [];

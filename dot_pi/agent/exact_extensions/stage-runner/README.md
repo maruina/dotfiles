@@ -33,9 +33,11 @@ If `execute` or `simplify` hits its wall timeout, encounters a transient child e
 Exit Pi in the Rex recovery pane to continue. Stage Runner checks the worktree, commits, and session model before it advances. It asks **Accept recovered writer?** only if `simplify` recovery made no commit. Publication still requires its own confirmation.
 
 ## Debugging a failed run
-When an execute attempt reports a blocker and leaves a clean checkpoint, Stage Runner displays and records the full reason and next action.
+When `/stage-runner` or `/stage-runner-resume` stops with an error after it records a run ID, it requests a read-only diagnosis in the parent Pi session after it clears the progress display. The request tells the agent to inspect that exact run, explain the cause and what the saved checkpoint means for recovery, and identify the next action for the user. It does not authorize edits, commits, resume, retry, publication, or any other change to runner state.
 
-1. Run `/stage-runner-inspect` (or `/stage-runner-inspect <run-id>`) in Pi. The agent can call the read-only `stage_runner_inspect` tool with an optional `run_id` to see up to 20 recent attempts. Both reports distinguish the saved checkpoint SHA from the recorded worktree's live HEAD. Neither changes the checkpoint or resumes the run.
+When an execute attempt reports a blocker and leaves a clean checkpoint, Stage Runner also displays and records the full reason and next action. If automatic diagnosis is unavailable or you want the full timeline, inspect the run manually:
+
+1. Run `/stage-runner-inspect <run-id>` in Pi (omit the ID only to inspect the latest run). The agent can call the read-only `stage_runner_inspect` tool with an optional `run_id` to see up to 20 recent attempts. Both reports distinguish the saved checkpoint SHA from the recorded worktree's live HEAD. Neither changes the checkpoint or resumes the run.
 2. Inspect the failed attempt's `error`, `stderr`, and `session: pi --session '<file>'` line.
 3. For ad-hoc queries against the SQLite store:
    ```sh

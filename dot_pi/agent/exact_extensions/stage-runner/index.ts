@@ -2,10 +2,11 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { VERSION, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Text, type Terminal } from "@earendil-works/pi-tui";
+import { hyperlink, Text, type Terminal } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { ArpOperatorError } from "../_shared/arp.ts";
 import { createGit } from "../_shared/git.ts";
+import { parsePullRequestUrl } from "../_shared/github.ts";
 import { qualifiedId } from "../_shared/model.ts";
 import type { ModelChoice } from "../_shared/pi-child.ts";
 import { execRexJson, verifyLocalRexEndpoint, verifyLocalRexPeer } from "../_shared/rex.ts";
@@ -170,16 +171,28 @@ export function defaultStatePaths(home = os.homedir()) {
   };
 }
 
+type ProgressEntry = string | { summary: string; prUrl: string };
+
+function renderProgressEntry(data: ProgressEntry | undefined, label: string): Text {
+  if (typeof data === "string" && data.startsWith("To resume: ")) return new Text(data, 1, 0);
+  const summary = typeof data === "object" ? data.summary : data ?? "";
+  let suffix = "";
+  if (typeof data === "object") {
+    try {
+      const { url, number } = parsePullRequestUrl(data.prUrl);
+      suffix = ` | ${hyperlink(`PR #${number}`, url)}`;
+    } catch {
+      // A malformed saved URL must not prevent the summary from rendering.
+    }
+  }
+  return new Text(`${label} — ${summary}${suffix}`, 1, 0);
+}
+
 export default function stageRunner(pi: ExtensionAPI): void {
   const entryType = "stage-runner-progress";
-  pi.registerEntryRenderer<string>(
+  pi.registerEntryRenderer<ProgressEntry>(
     entryType,
-    (entry, _options, theme) =>
-      new Text(
-        entry.data?.startsWith("To resume: ") ? entry.data : `${theme.fg("accent", "Stage runner")} — ${entry.data ?? ""}`,
-        1,
-        0,
-      ),
+    (entry, _options, theme) => renderProgressEntry(entry.data, theme.fg("accent", "Stage runner")),
   );
 
   const { dbPath, runsDir } = defaultStatePaths();
@@ -217,15 +230,14 @@ export default function stageRunner(pi: ExtensionAPI): void {
   ): void {
     const controller = new AbortController();
     active = controller;
-    const display = phaseDisplay(
-      (lines) => ctx.ui.setWidget(entryType, lines),
-      (summary) => pi.appendEntry(entryType, summary),
-      (message) => ctx.ui.notify(message, "info"),
-    );
-
     let state: "clear" | "done" | "error" = "clear";
     let declined = false;
     let outcome = "Run canceled.";
+    const display = phaseDisplay(
+      (lines) => ctx.ui.setWidget(entryType, lines),
+      (summary, prUrl) => pi.appendEntry(entryType, state === "done" && prUrl ? { summary, prUrl } : summary),
+      (message) => ctx.ui.notify(message, "info"),
+    );
 
     finished = work({
       signal: controller.signal,

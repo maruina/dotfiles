@@ -97,6 +97,23 @@ test("read-only and safety-critical prompts declare <HARD-GATE> and required too
   }
 });
 
+test("shared PR body template uses the concise sections in review order", () => {
+  const policyPath = skillsDirs
+    .map((dir) => path.join(dir, "reviewable-pr-workflow/references/pr-drafting.md"))
+    .find((file) => existsSync(file));
+  assert.ok(policyPath, "shared PR drafting policy is missing");
+  const policy = readFileSync(policyPath, "utf8");
+  const template = policy.match(/^```markdown\n([\s\S]*?)^```$/m)?.[1];
+  assert.ok(template, "PR body template is missing");
+  assert.deepEqual([...template.matchAll(/^## (.+)$/gm)].map((match) => match[1]), [
+    "What is this PR?",
+    "How it works",
+    "Why is it built this way?",
+    "Rollout & safety",
+    "Tests",
+  ]);
+});
+
 test("prompts wire deterministic helper scripts for each automated operation", () => {
   assert.match(prompt("execute.md"), /lifecycle-git\.mjs["']?\s+next-slice/);
   assert.match(prompt("pr-create.md"), /lifecycle-git\.mjs["']?\s+resolve-base/);

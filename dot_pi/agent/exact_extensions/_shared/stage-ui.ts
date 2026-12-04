@@ -66,7 +66,7 @@ export function childActivityEvent(activity: ChildActivity): Extract<EngineEvent
 
 export function phaseDisplay(
   widget: (lines: string[] | undefined) => void,
-  append: (summary: string) => void,
+  append: (summary: string, prUrl?: string) => void,
   notify: (message: string) => void,
   now = () => performance.now(),
   { silenceMs = 120_000, toolMs = 180_000 } = {},
@@ -86,6 +86,7 @@ export function phaseDisplay(
   let interval: ReturnType<typeof setInterval> | undefined;
   let skills = "";
   let taskRow = "";
+  let prUrl: string | undefined;
 
   let activity: Extract<EngineEvent, { type: "activity" }> | undefined;
   let recoveryWorking = false;
@@ -155,6 +156,7 @@ export function phaseDisplay(
           present(() => append(`Cannot resume: ${event.reason}`));
           return;
         case "published":
+          prUrl = event.url;
           present(() => notify(`Published ${event.url} at ${event.head}`));
           return;
         case "message":
@@ -218,7 +220,7 @@ export function phaseDisplay(
       freeze(at);
       active = undefined;
       try {
-        append([outcome, history(at)].filter(Boolean).join(" | "));
+        append([outcome, history(at)].filter(Boolean).join(" | "), prUrl);
       } finally {
         present(() => widget(undefined));
       }

@@ -36,7 +36,7 @@ Handle uncommitted changes before creating the PR:
 
 After committing intended changes, rerun the branch-diff commands. If the branch has no diff from `origin/$base`, stop: there is nothing to open.
 
-Read repository guidance in the root and changed package directories. Locate relevant `plans/**/design.md` and `plans/**/plan.md` artifacts, OpenSpec proposals or specs, and linked issue context. Collect Jira keys and related cross-repo or sibling PR URLs from the branch name, commits, and plan or design docs so the draft populates `**Not in this PR:**` and `## Links` on the first pass.
+Read repository guidance in the root and changed package directories. Locate relevant `plans/**/design.md` and `plans/**/plan.md` artifacts, OpenSpec proposals or specs, and linked issue context. Collect Jira keys and related cross-repo or sibling PR URLs from the branch name, commits, and plan or design docs so the draft can link to them where they help the reviewer.
 
 ## Phase 2: Prepare a reviewable change
 Read the significant diff and relevant design artifacts. Build the explanation from the problem, behavior, design choices, and representative examples, following `reviewable-pr-workflow`. Identify tests and supporting evidence. Ignore generated files unless they are needed to understand or verify the change.

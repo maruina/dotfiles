@@ -14,7 +14,7 @@ Use `--base <branch>` for a stacked PR. Stage Runner pins the branch tip from th
 
 Use `--continue` at a clean completed slice boundary or when all execution tasks are complete. Stage Runner pins the updated `plan.md`, preserves prior writer provenance from the plan and SQLite, and verifies from the merge base of the selected base tip and the candidate. It does not rebase or force-push at startup.
 
-Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic/claude-opus-4-6:high`). The verify model must differ from all writers and the simplifier. Publication always requires interactive confirmation.
+Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic/claude-opus-4-6:high`). The verify model must differ from all writers and the simplifier. Publication always requires interactive confirmation. The completion entry in the Pi transcript links to the published PR, including when ARP review finishes after publication.
 
 ## Live progress
 For an active child, the Stage Runner widget shows the turn count, the oldest running tool or time waiting on the model, and the age of the last Pi event. `[stalled?]` indicates 120 seconds without an event or 180 seconds in one tool call. It does not stop the child. The widget and the final summary report agent phase time separately from Rex recovery time. Recovery time shows active work and idle wait.

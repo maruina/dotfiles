@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { phaseDisplay, rexActivity, trackPublishedPr } from "../_shared/stage-ui.ts";
-import { parsePlanCommandArgs } from "./index.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import stageRunner, { parsePlanCommandArgs } from "./index.ts";
 
 test("parsePlanCommandArgs parses quoted paths and stage model flags", () => {
   const usage = "/stage-runner <plan-path>";
@@ -102,14 +103,40 @@ test("phaseDisplay reports tool and model stalls and separates recovery time", (
   assert.equal(summary, "Done | agent 00:07 (execute 00:05 · verify 00:02) | recovery 00:09 (active 00:03 · wait 00:06)");
 });
 
+test("Stage Runner renders a persisted completion PR as a terminal link", () => {
+  let renderer: Parameters<ExtensionAPI["registerEntryRenderer"]>[1] | undefined;
+  stageRunner({
+    on() {},
+    registerCommand() {},
+    registerTool() {},
+    registerEntryRenderer(_type: string, render: typeof renderer) { renderer = render; },
+  } as unknown as ExtensionAPI);
+  assert.ok(renderer);
+  const renderEntry = renderer;
+  const render = (data: unknown) => {
+    const component = renderEntry(
+      { data } as never,
+      { expanded: false, keyText: () => "", keyHint: () => "" },
+      { fg: (_color: string, label: string) => label } as never,
+    );
+    assert.ok(component);
+    return component.render(200).join("\n");
+  };
+  const summary = "Run complete (run-1)";
+  const prUrl = "https://github.com/ddoghq/demo/pull/42";
+  assert.ok(render({ summary, prUrl }).includes(`${summary} | \x1b]8;;${prUrl}\x1b\\PR #42\x1b]8;;\x1b\\`));
+  assert.equal(render(summary).trim(), `Stage runner — ${summary}`);
+  assert.equal(render({ summary, prUrl: "https://example.com/pull/42" }).trim(), render(summary).trim());
+});
+
 test("phaseDisplay and rexActivity track phases, skills, task progress, and OSC 7501 records", () => {
   const widgets: Array<string[] | undefined> = [];
-  const entries: string[] = [];
+  const entries: Array<{ summary: string; prUrl?: string }> = [];
   const notes: string[] = [];
   let now = 1000;
   const display = phaseDisplay(
     (lines) => widgets.push(lines),
-    (summary) => entries.push(summary),
+    (summary, prUrl) => entries.push({ summary, prUrl }),
     (msg) => notes.push(msg),
     () => now,
   );
@@ -117,9 +144,16 @@ test("phaseDisplay and rexActivity track phases, skills, task progress, and OSC 
   display.onEvent({ type: "phase", phase: "execute", at: 1000, launch: 1, slice: { number: 1, title: "Setup" } });
   display.onEvent({ type: "skills", labels: ["go-best-practices"] });
   display.onEvent({ type: "task-progress", progress: { done: 1, total: 2, next: { number: 2, title: "Tests" } } });
+  const url = "https://github.com/ddoghq/demo/pull/42";
+  display.onEvent({ type: "published", url, number: 42, head: "a".repeat(40) });
   now = 5000;
+  display.onEvent({ type: "phase", phase: "review", at: now });
+  now = 7000;
   display.finish("Run complete");
-  assert.equal(entries[0], "Run started: run-1");
+  assert.deepEqual(entries, [
+    { summary: "Run started: run-1", prUrl: undefined },
+    { summary: "Run complete | agent 00:06 (execute 00:04 · Waiting for ARP review 00:02)", prUrl: url },
+  ]);
   assert.ok(widgets.some((w) => w?.some((l) => l.includes("execute slice 1: Setup"))));
   assert.ok(widgets.some((w) => w?.some((l) => l.includes("skills: go-best-practices"))));
   assert.ok(widgets.some((w) => w?.some((l) => l.includes("1/2 tasks committed"))));

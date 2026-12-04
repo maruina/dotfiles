@@ -17,6 +17,7 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "ignore": "^7.0.0",
     "minimatch": "^11.0.5"
   },
   "devDependencies": {

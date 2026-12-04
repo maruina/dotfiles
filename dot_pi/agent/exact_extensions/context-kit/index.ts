@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { Text } from "@earendil-works/pi-tui";
 import { findLocalSibling, walkUpForAgents } from "./_agents.ts";
 import { blockingPaths, clearPending, compactionReset, confirmDelivered, confirmDirectDelivery, createState, discover, queue, rebuildFromBranch, recordDirectPending, snapshotState, STATE_ENTRY_TYPE } from "./_delivery.ts";
+import { loadSkillIgnore, spliceSkillsBlock, type SkillIgnoreFilter } from "./_ignores.ts";
 import { defaultRuleSources, findMatchingRules } from "./_rules.ts";
 import {
   contextKind,
@@ -65,6 +66,11 @@ import {
  *   3. Path-scoped rules — Claude (`.claude/rules/`) and Cursor
  *      (`.cursor/rules/`) rule files whose `paths:` / `globs:` frontmatter
  *      matches a touched file are injected as messages.
+ *   4. Skill filtering — `.pi/skillignore` removes matching skills from the
+ *      skill block in the system prompt. Unlike the message injections above,
+ *      this is the one deliberate system-prompt mutation: it applies from the
+ *      first turn, so the filtered prompt stays cache-stable within the
+ *      session. A missing file means no mutation at all.
  */
 
 const CONTEXT_KIT_CUSTOM_TYPE = "context-kit-discovery";
@@ -92,6 +98,11 @@ export default function (pi: ExtensionAPI) {
   let injectedFiles: InjectedContextFile[] = [];
   let injectionMessages = 0;
   let blockedMutations = 0;
+
+  // Skill filter loaded once per extension runtime. Model-invocation policy,
+  // not reactive discovery — so it is not reloaded every turn.
+  let skillFilter: SkillIgnoreFilter | undefined;
+  let skillDiagnosticReported = false;
 
   // Usage store: one record per session, aggregated by /context-kit status to
   // show whether the extension earns its keep. The dir is overridable via env
@@ -315,6 +326,26 @@ export default function (pi: ExtensionAPI) {
       if (content !== null) piContextHashes.add(contentHash(content));
     }
 
+    // Filter skills from the system prompt per `.pi/skillignore`. Pi reuses
+    // the base options across turns, so leave the skills array unchanged and
+    // splice the filtered block into the rendered prompt. Fail-open: an
+    // invalid file preserves the native catalog.
+    if (skillFilter === undefined) skillFilter = loadSkillIgnore(cwd);
+    if (skillFilter.diagnostic !== null && !skillDiagnosticReported) {
+      skillDiagnosticReported = true;
+      warn(ctx, `context-kit: ${skillFilter.diagnostic}`);
+    }
+    let systemPrompt: string | undefined;
+    if (skillFilter.absent === false) {
+      systemPrompt = spliceSkillsBlock({
+        systemPrompt: event.systemPrompt,
+        skills: event.systemPromptOptions.skills ?? [],
+        selectedTools: event.systemPromptOptions.selectedTools,
+        hiddenTools: event.systemPromptOptions.hiddenTools,
+        ignores: (filePath) => skillFilter!.ignores(filePath),
+      });
+    }
+
     // ── Message injections ────────────────────────────────────────────────────
     let startupStateChanged = false;
     const startupBlocks: Array<{ heading: string; content: string; file: InjectedContextFile }> = [];
@@ -364,7 +395,7 @@ export default function (pi: ExtensionAPI) {
       });
     }
 
-    if (newBlocks.length === 0) return;
+    if (newBlocks.length === 0) return systemPrompt ? { systemPrompt } : undefined;
 
     return {
       message: {
@@ -373,6 +404,7 @@ export default function (pi: ExtensionAPI) {
         display: true,
         details: { paths: newBlocks.map((block) => block.file.path), cwd },
       },
+      ...(systemPrompt ? { systemPrompt } : {}),
     };
   });
 }

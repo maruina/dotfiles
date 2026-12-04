@@ -164,7 +164,7 @@ test(
     const summaryStart = "Reviewed plan — no blockers.\n\n- Checked FTS5.\n- Checked SQLite.\n";
     assert.equal(
       details.join("\n\n"),
-      `Reviewer summary:\n${summaryStart}${"x".repeat(499 - summaryStart.length)}…\n\n` +
+      `Reviewer summary:\n${summaryStart}${"x".repeat(500)}\n\n` +
         `Next:\n/stage-runner ${path.join(h.repoDir, "plans", "demo", "plan.md")}`,
     );
   }),

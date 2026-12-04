@@ -145,6 +145,7 @@ export function stageChildExtensions(
   if (
     stage === "execute" ||
     stage === "simplify" ||
+    stage === "repair" ||
     stage === "verify" ||
     stage === "arp-fix" ||
     stage === "plan-review"

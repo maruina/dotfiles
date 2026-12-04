@@ -19,7 +19,18 @@ Model flags use `<provider/model>:<thinking>` (for example, `--execute anthropic
 ## Live progress
 For an active child, the Stage Runner widget shows the turn count, the oldest running tool or time waiting on the model, and the age of the last Pi event. `[stalled?]` indicates 120 seconds without an event or 180 seconds in one tool call. It does not stop the child. The widget and the final summary report agent phase time separately from Rex recovery time. Recovery time shows active work and idle wait.
 
-`/stage-runner-inspect` and `stage_runner_inspect` show wall elapsed time for running attempts. For `execute`, `simplify`, and `verify`, Stage Runner also writes turn count, elapsed time at the last update, and `attempts.last_activity` to SQLite. Wall elapsed time continues to increase if the child stops sending events. Failed and recovered attempts retain the child timing and diagnostics.
+`/stage-runner-inspect` and `stage_runner_inspect` show wall elapsed time for running attempts. For `execute`, `simplify`, `verify`, and headless `repair`, Stage Runner also writes turn count, elapsed time at the last update, and `attempts.last_activity` to SQLite. Wall elapsed time continues to increase if the child stops sending events. Failed and recovered attempts retain the child timing and diagnostics.
+
+## Automatic and interactive recovery
+When `verify` returns `BLOCKED` before the third verification launch, Stage Runner tries one headless repair with the `execute` model. It passes mode-`0o600` `failure.txt` and `findings.json` to the repair child. `findings.json` contains the complete validated verify handoff. The child reports its result with the `repair` handoff and saves its Pi session under `verify-<seq>/repair-sessions`. Stage Runner runs `verify` again if the repair leaves a clean descendant commit, preserves the committed `plan.md`, and uses no verifier model. A change to the committed plan or use of the verifier model stops the run. These repairs do not run during ARP settlement.
+
+If the headless repair cannot complete, Stage Runner opens a Rex recovery pane with a separate `recovery-sessions` directory. The pane can read the findings and both failure reasons. Stage Runner removes the two recovery inputs when that repair and recovery cycle ends.
+
+If `verify` exits without a handoff or reports a transient connection failure, Stage Runner checks that `HEAD`, the branch, and the worktree are unchanged. It can then retry once in a fresh session without starting a repair child. Stage Runner opens a Rex pane after a second eligible failure only if another verification launch remains. The limit is three verification launches before publication.
+
+If `execute` or `simplify` hits its wall timeout, encounters a transient child error, or exits without a handoff, Stage Runner can resume the saved session once. The parent checks the session model, worktree lock, branch, and `HEAD` ancestry before it resumes. `PI_STAGE_RUNNER_RETRY_BACKOFF_MS` sets the delay for transient verify retries and transient writer resumes. The default is `15000` milliseconds. Set it to `0` to skip the delay. Cancellation stops a pending retry.
+
+Exit Pi in the Rex recovery pane to continue. Stage Runner checks the worktree, commits, and session model before it advances. It asks **Accept recovered writer?** only if `simplify` recovery made no commit. Publication still requires its own confirmation.
 
 ## Debugging a failed run
 When an execute attempt reports a blocker and leaves a clean checkpoint, Stage Runner displays and records the full reason and next action.
@@ -43,7 +54,7 @@ Read this section before modifying `stage-runner/`, `arp-review/`, `plan-review/
 1. **Single-writer SQLite store (`~/.pi/agent/stage-runner.db`).**
    - The parent process is the **only** writer to SQLite (`store.ts`, `node:sqlite`, WAL mode, `foreign_keys = ON`).
    - Do **not** add JSON state files (`run.json`, `state.json`, `accepted.json`, `handoff.json`, `verdict-*`, `lock-*`) on disk. All durable state lives in the `locks`, `runs`, `attempts`, `verdicts`, and `events` tables.
-   - Only Pi's own session `.jsonl` files (under `~/.pi/agent/stage-runner/runs/<run-id>/.../sessions/`) and ephemeral PR-draft inputs live on disk.
+   - On-disk inputs include Pi session `.jsonl` files, ephemeral PR-draft inputs, and mode-`0o600` recovery inputs. Stage Runner removes `failure.txt` and `findings.json` after the headless repair and Rex fallback cycle. SQLite remains the sole durable state store.
 2. **Stdout tool-result handoff for RPC children.**
    - `_shared/handoff.ts` registers `submit_stage_handoff` with strict TypeBox schemas per stage and returns `{ content, details: { stage, payload } }`.
    - `_shared/pi-child.ts` reads `event.result.details` from `tool_execution_end` on Pi's `--mode json` stdout stream and re-validates it in the parent.

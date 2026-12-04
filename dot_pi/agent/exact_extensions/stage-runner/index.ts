@@ -33,9 +33,10 @@ const STAGE_FLAGS = ` [--execute ${MODEL_SPEC}] [--simplify ${MODEL_SPEC}] [--ve
 const PLAN_USAGE = `/stage-runner <plan-path> [--base <branch>] [--continue]${STAGE_FLAGS}`;
 const RESUME_USAGE = `/stage-runner-resume <run-id>${STAGE_FLAGS}`;
 
-function deadlineMs(name: string, fallback: number): number {
-  const ms = Number(process.env[name] ?? fallback);
-  if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2_147_483_647) {
+function deadlineMs(name: string, fallback: number, minimum = 1): number {
+  const value = process.env[name];
+  const ms = value === undefined ? fallback : value.trim() ? Number(value) : NaN;
+  if (!Number.isSafeInteger(ms) || ms < minimum || ms > 2_147_483_647) {
     throw new Error(`Invalid milliseconds in ${name}`);
   }
   return ms;
@@ -289,6 +290,7 @@ export default function stageRunner(pi: ExtensionAPI): void {
       notify: (message: string) => void;
       idleMs: number;
       wallMs: number;
+      retryBackoffMs: number;
     }) => Promise<string>,
   ): void {
     runExclusive(ctx, async ({ signal, startDisplay, onEvent, confirm }) => {
@@ -311,6 +313,7 @@ export default function stageRunner(pi: ExtensionAPI): void {
         notify: (message) => ctx.ui.notify(message, "warning"),
         idleMs: deadlineMs("PI_STAGE_RUNNER_IDLE_MS", 600_000),
         wallMs: deadlineMs("PI_STAGE_RUNNER_WALL_MS", 3_600_000),
+        retryBackoffMs: deadlineMs("PI_STAGE_RUNNER_RETRY_BACKOFF_MS", 15_000, 0),
       });
       return `Run complete (${runId})`;
     });

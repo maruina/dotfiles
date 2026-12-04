@@ -347,7 +347,7 @@ export async function runArpReview(o: ArpReviewOptions): Promise<string> {
         sessionDir: path.join(sessionRoot, `arp-fix-${reviewedHeads}`, "sessions"),
         extensions: stageChildExtensions(env, "arp-fix", o.profilePath),
         excludeTools: ["mcp__*", "codemode", "tool_search"],
-        env,
+        env: { ...env, PI_STAGE_RUNNER_ARP_FIX_BASE: prev },
         executable: o.executable,
         prefix: o.prefix,
         idleMs: o.idleMs,

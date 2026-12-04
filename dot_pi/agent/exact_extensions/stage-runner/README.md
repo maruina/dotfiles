@@ -42,6 +42,7 @@ Read this section before modifying `stage-runner/`, `arp-review/`, `plan-review/
 2. **Stdout tool-result handoff for RPC children.**
    - `_shared/handoff.ts` registers `submit_stage_handoff` with strict TypeBox schemas per stage and returns `{ content, details: { stage, payload } }`.
    - `_shared/pi-child.ts` reads `event.result.details` from `tool_execution_end` on Pi's `--mode json` stdout stream and re-validates it in the parent.
+   - For `arp-fix`, both workflows pass the pre-fix SHA in `PI_STAGE_RUNNER_ARP_FIX_BASE`. The tool rejects nonexistent or out-of-range full fix SHAs and lists recent eligible SHAs so the fixer can retry in the same session. The parent checks the final candidate again before publication.
    - Never add a fallback JSON-in-prose parser or handoff file path for RPC children.
 3. **One typed event bus (`EngineEvent`).**
    - UI widgets, Rex OSC 7501 status, `pr-status:track`, and SQLite `events` all consume typed `EngineEvent` values (`_shared/stage-ui.ts`).

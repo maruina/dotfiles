@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { arpTool, type ArpCaller } from "../_shared/arp.ts";
 import type { EngineEvent } from "../_shared/stage-ui.ts";
-import { inspectResume, resumePlan, runPlan } from "./engine.ts";
+import { ExecuteBlockedError, inspectResume, resumePlan, runPlan } from "./engine.ts";
 import { StageStore } from "./store.ts";
 
 const MODELS = {
@@ -243,7 +243,12 @@ if (stage === "execute" && mode === "wall-timeout-once" && !state.wallTimedOutOn
         stage: "execute",
         summary: "Blocked on slice 2",
         status: "blocked",
-        blocker: { step: "Task 2", reason: "Need spec", evidence: "none", nextAction: "Clarify" },
+        blocker: {
+          step: "Task 2 — Update hello",
+          reason: "Need spec. " + "Detail. ".repeat(150).trimEnd(),
+          evidence: "none",
+          nextAction: "Clarify requirements.",
+        },
       };
     } else if (text.includes("- [ ] Add hello.txt")) {
       fs.writeFileSync(path.join(cwd, "hello.txt"), "hello\\n");
@@ -662,8 +667,9 @@ test("work-profile ddoghq run executes end-to-end ARP review -> fix -> re-verify
   }
 });
 
-test("blocked slice 2 stops cleanly without recovery and can be resumed via inspectResume + resumePlan", async () => {
+test("blocked slice 2 preserves the full blocker and can be resumed via inspectResume + resumePlan", async () => {
   const h = createHarness();
+  const blocker = `Execute blocked at Task 2 — Update hello: Need spec. ${"Detail. ".repeat(150).trimEnd()} Next action: Clarify requirements.`;
   try {
     await assert.rejects(
       () =>
@@ -681,13 +687,18 @@ test("blocked slice 2 stops cleanly without recovery and can be resumed via insp
           confirm: async () => true,
           onEvent: () => {},
         }),
-      /Execute blocked at Task 2/,
+      (error) => error instanceof ExecuteBlockedError && error.message === blocker,
     );
 
     const store = new StageStore(h.dbPath);
     const stoppedRun = store.getLatestRun(h.repoDir);
-    store.close();
-    assert.ok(stoppedRun);
+    try {
+      assert.ok(stoppedRun);
+      assert.equal(stoppedRun.outcome, blocker);
+      assert.equal(store.listAttempts(stoppedRun.id).find((attempt) => attempt.status === "blocked")?.error, blocker);
+    } finally {
+      store.close();
+    }
     assert.equal(stoppedRun.status, "stopped");
     assert.equal(stoppedRun.nextStage, "execute");
 

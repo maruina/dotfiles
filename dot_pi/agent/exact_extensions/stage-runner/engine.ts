@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   anchorFinding,
   ArpOperatorError,
@@ -28,7 +29,7 @@ import {
   type PublishedPr,
   type Publisher,
 } from "../_shared/publish.ts";
-import { safeText, type EngineEvent, type Phase, type PlanSlice } from "../_shared/stage-ui.ts";
+import { safeText, sanitizeControlChars, type EngineEvent, type Phase, type PlanSlice } from "../_shared/stage-ui.ts";
 import { DraftError, preparePrDraft } from "./draft.ts";
 import { activeSlice, completedTasks, preflight, preflightContinue, sliceBoundary, sliceTaskProgress, unchecked, unfencedLines } from "./plan.ts";
 import { buildRecoveryArgv, openRecoveryPane } from "./recovery.ts";
@@ -41,6 +42,8 @@ import {
   type RunRecord,
   type StageModels,
 } from "./store.ts";
+
+export class ExecuteBlockedError extends Error {}
 
 export type EngineOptions = {
   cwd: string;
@@ -288,7 +291,9 @@ async function runExecuteStage(ctx: StageContext, run: RunRecord): Promise<Stage
     const head = await ctx.git.head();
     if (handoff.status === "blocked" && head === prevHead && (await ctx.git.isClean()) && (await ctx.git.branch()) === run.branch) {
       const b = handoff.blocker;
-      const reason = safeText(`Execute blocked at ${b.step}: ${b.reason} Next action: ${b.nextAction}`);
+      const reason = sanitizeControlChars(
+        stripVTControlCharacters(`Execute blocked at ${b.step}: ${b.reason} Next action: ${b.nextAction}`),
+      );
       ctx.store.finishAttempt(attemptId, {
         status: "blocked",
         headAfter: head,
@@ -1184,7 +1189,7 @@ async function executeEngine(
 
       if (outcome.kind === "blocked") {
         endOutcome = outcome.reason;
-        throw new Error(outcome.reason);
+        throw new ExecuteBlockedError(outcome.reason);
       }
 
       if (outcome.kind === "recover") {

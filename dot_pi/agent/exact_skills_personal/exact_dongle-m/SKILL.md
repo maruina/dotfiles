@@ -14,7 +14,7 @@ Use this skill when asked to check, back up, identify (LED flash), or reboot the
 - Coordinator for the house; runs the Zigbee network migrated from the ZBDongle-E on 2026-11-30 (see `malazan.xyz` repo, `docs/how-to/zigbee-coordinator-migration.md`).
 - Ethernet, device-level static IP `172.16.0.8` (Manual mode in the dashboard — its default Smart IP re-requests the previous lease and overrides DHCP reservations).
 - Dashboard: `http://172.16.0.8` (mDNS `dongle-m.local`). Zigbee serial over TCP: `tcp://172.16.0.8:6638` (`adapter: ember` in the Z2M add-on).
-- MAC (Ethernet): `20:e7:c8:d0:8a:f3`. Firmware: ESP32 `2.0.0`, MG24 EmberZNet `7.4.5`.
+- MAC (Ethernet): `20:e7:c8:d0:8a:f3`. Firmware as of 2026-12-05: ESP32 `2.0.0`, MG24 EmberZNet `9.1.0`. Auto-update is ENABLED on the device, so versions drift — treat `dongle-m.py info` output as the source of truth, not this line.
 - Dashboard login: username and password are in 1Password, item `Sonoff Dongle-M` (fields `username`, `password`). The password field is CONCEALED — fetch it with `op item get "Sonoff Dongle-M" --fields password --reveal`.
 
 ## Usage

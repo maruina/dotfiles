@@ -75,6 +75,12 @@ test("stage-runner contract hooks match lifecycle prompts", () => {
   }
 });
 
+test("pr-address-feedback scopes review links to the selected review", () => {
+  const text = prompt("pr-address-feedback.md");
+  assert.match(text, /#pullrequestreview-ID/);
+  assert.match(text, /pull_request_review_id/);
+});
+
 test("plan handoff offers /plan-review for committed plans", () => {
   assert.match(prompt("plan.md"), /offer `\/plan-review <absolute-path-to-plan\.md>`/);
 });

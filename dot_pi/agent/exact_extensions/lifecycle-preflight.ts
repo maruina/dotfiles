@@ -128,7 +128,7 @@ function isValidPullRequestLink(raw: string, allowCommentFragment: boolean): boo
   } catch {
     return false;
   }
-  if (allowCommentFragment && url.hash && !/^#(?:discussion_r\d+|issuecomment-\d+)$/.test(url.hash)) {
+  if (allowCommentFragment && url.hash && !/^#(?:discussion_r\d+|issuecomment-\d+|pullrequestreview-\d+)$/.test(url.hash)) {
     return false;
   }
   try {
@@ -296,7 +296,7 @@ export function validateLifecyclePreflight(
     if (!url || !isValidPullRequestLink(url, true)) {
       return {
         ok: false,
-        error: "/pr-address-feedback preflight blocked: first argument must be a valid GitHub PR URL or review comment link.",
+        error: "/pr-address-feedback preflight blocked: first argument must be a valid GitHub PR URL, review link, or comment link.",
       };
     }
     return { ok: true };

@@ -290,6 +290,12 @@ test("input handler blocks invalid /verify in TUI and skips non-TUI or stage-run
   }
 });
 
+test("/pr-address-feedback accepts GitHub review links with numeric IDs only", () => {
+  const command = "/pr-address-feedback https://github.com/org/repo/pull/9#pullrequestreview-";
+  assert.equal(validateLifecyclePreflight(parseLifecycleCommand(command + "6262040479")).ok, true);
+  assert.equal(validateLifecyclePreflight(parseLifecycleCommand(command + "invalid")).ok, false);
+});
+
 test("validateLifecyclePreflight validates /simplify --pr, /pr-validate, /pr-address-feedback, and /learn", () => {
   const simplifyPr = validateLifecyclePreflight(
     parseLifecycleCommand("/simplify --pr https://github.com/org/repo/pull/1"),

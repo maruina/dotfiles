@@ -1,6 +1,6 @@
 ---
 description: Build enough PR context to critically adjudicate review feedback and decide the right response
-argument-hint: "<GitHub PR URL or comment link> [familiarity: 0-3 or context]"
+argument-hint: "<GitHub PR, review, or comment URL> [familiarity: 0-3 or context]"
 ---
 # PR Address Feedback
 Feedback request: `$ARGUMENTS`
@@ -25,11 +25,12 @@ Parse:
 - A PR URL: `https://github.com/ORG/REPO/pull/NUMBER`
 - An inline discussion link: `https://github.com/ORG/REPO/pull/NUMBER#discussion_rID`
 - A PR conversation-comment link: `https://github.com/ORG/REPO/pull/NUMBER#issuecomment-ID`
+- A submitted review link: `https://github.com/ORG/REPO/pull/NUMBER#pullrequestreview-ID`
 - Optional familiarity: `0` through `3`, or a sentence describing what the user already knows.
 
-If the input is missing or unparseable, ask for a PR URL or comment link and stop.
+If the input is missing or unparseable, ask for a PR, review, or comment URL and stop.
 
-When a specific comment link is supplied, assess that comment and its thread. Otherwise, assess all unresolved feedback.
+For a comment link, assess that comment and its thread. For a review link, assess only the selected review body and unresolved threads that contain comments from that review. For a bare PR URL, assess all unresolved feedback.
 
 ## Phase 1: Locate the PR workspace
 Use the PR URL procedure in the `feature-worktree` skill to switch to a worktree on the PR head branch. Never switch the base checkout to the PR branch. Record the resulting path as `WORKTREE`. Use `WORKTREE` for all subsequent code reads.
@@ -41,6 +42,8 @@ Collect:
 - For each selected thread: reviewer, timestamp, path, current/original line, diff hunk, full thread, and whether it is outdated.
 
 Fetch comments with the `reviewThreads` GraphQL query in the `pr-comment-triage` skill. This prompt's autonomy contract and decision outcomes take precedence over that skill's confirmation and classification rules. Skip resolved threads unless the user explicitly selected one. Do not silently drop outdated comments; label them.
+
+For a submitted review link, fetch the review at `repos/ORG/REPO/pulls/NUMBER/reviews/ID`. List inline comments with the paginated `repos/ORG/REPO/pulls/NUMBER/comments` endpoint and match `pull_request_review_id` to the selected review ID. Match those comment IDs to the GraphQL thread comments' `databaseId` values. If you cannot identify the review or verify the scope, report the gap and stop. Do not fall back to all PR feedback.
 
 ## Phase 3: Build a targeted model before adjudicating comments
 Do not judge a comment from its hunk alone. First understand the PR enough to assess all selected feedback efficiently.

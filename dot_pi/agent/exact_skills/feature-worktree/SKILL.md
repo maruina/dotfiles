@@ -20,9 +20,9 @@ Put all writes and commits in a feature worktree. Keep the base checkout on its 
 5. Confirm the base checkout remains on its original branch and HEAD, then switch context to the new worktree before reading or changing repository files.
 
 ## PR URL to worktree
-Use this procedure when a prompt receives `https://github.com/ORG/REPO/pull/NUMBER`, with or without a `#discussion_r…` or `#issuecomment-…` fragment. The calling prompt may supply a fixed worktree path and may allow a reset to the PR head for a worktree that it owns. Otherwise, never reset or discard local changes.
+Use this procedure when a prompt receives `https://github.com/ORG/REPO/pull/NUMBER`, with or without a `#discussion_r…`, `#issuecomment-…`, or `#pullrequestreview-…` fragment. The calling prompt may supply a fixed worktree path and may allow a reset to the PR head for a worktree that it owns. Otherwise, never reset or discard local changes.
 
-1. Extract `ORG`, `REPO`, and `PR_NUMBER`.
+1. Extract `ORG`, `REPO`, and `PR_NUMBER`. Remove the fragment for workspace lookup; keep it for the calling prompt to select feedback.
 2. Select the `gh` account per `AGENTS.md`, then read `gh pr view <url> --json headRefName,headRefOid,baseRefName,headRepositoryOwner,isCrossRepository`. Record `headRefName`, `headRefOid`, and `baseRefName`. The head is on a fork when `isCrossRepository` is true. Keep the selected account for subsequent GitHub commands, then restore and verify the original account after success or failure.
 3. Use the `repo-checkout` skill to locate or clone the main checkout of `ORG/REPO`. Verify its remote identifies exactly `ORG/REPO`; reject a foreign repository identity before any checkout. Do not trust a Worktrunk PR shortcut as proof of identity.
 4. With a caller-supplied fixed path, use a detached worktree so it does not compete with a branch worktree:

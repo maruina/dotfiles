@@ -1279,13 +1279,13 @@ async function executeEngine(
         ? " Observe or request one silent ARP review per head (up to 3 heads), fix in-scope findings locally, independently verify, push, and settle as addressed."
         : "");
 
-    if (!(await options.confirm(decision, options.signal))) {
+    if ((resume || (needsRebase && remoteHead !== "absent")) && !(await options.confirm(decision, options.signal))) {
       throw new Error(`Publication declined; original ${originalHead}; no stages started or remote write`);
     }
     options.signal.throwIfAborted();
     await git.assertCleanBranch(branch);
     if ((await git.head()) !== originalHead || (await git.revParse(`HEAD:${planRel}`)) !== checkpointBlob) {
-      throw new Error("Candidate changed during confirmation");
+      throw new Error("Candidate changed during startup preflight");
     }
 
     const startStage: ResumableStage = resume?.nextStage ?? continueStartStage;
@@ -1317,7 +1317,7 @@ async function executeEngine(
     });
     runCreated = true;
     store.appendEvent(runId, "run_start", { plan: planPath, branch, resumedFrom: resume?.id ?? null });
-    emit({ type: "run-start", runId });
+    emit({ type: "run-start", runId, summary: resume ? undefined : decision });
 
     const ctx: StageContext = {
       runId,

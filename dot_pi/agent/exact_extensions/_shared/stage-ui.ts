@@ -17,7 +17,7 @@ export type PlanSlice = { number: number; title: string };
 export type TaskProgress = { done: number; total: number; next?: { number: number; title: string } };
 
 export type EngineEvent =
-  | { type: "run-start"; runId: string }
+  | { type: "run-start"; runId: string; summary?: string }
   | ({ type: "phase"; at: number; launch?: number; slice?: PlanSlice } & (
       | { phase: Exclude<Phase, "recovery"> }
       | { phase: "recovery"; message: string }
@@ -147,7 +147,10 @@ export function phaseDisplay(
     onEvent(event: EngineEvent) {
       switch (event.type) {
         case "run-start":
-          present(() => append(`Run started: ${event.runId}`));
+          present(() => {
+            if (event.summary) append(sanitizeControlChars(event.summary));
+            append(`Run started: ${event.runId}`);
+          });
           return;
         case "checkpoint":
           present(() => append(`To resume: /stage-runner-resume ${event.runId}`));

@@ -47,13 +47,55 @@ function blockFor(token: Token, inQuote: boolean): CodeBlock | undefined {
 	return undefined;
 }
 
+const DRAFT_OPENER = /^```(?:md|markdown)(?=[ \t\r\n]|$)/m;
+const BARE_FENCE = /^```[ \t\r]*$/;
+const FENCE_BOUNDARY = /^ {0,3}(?:`{3,}|~{3,})/;
+
+function lexCopyMarkdown(source: string): { markdown: string; tokens: Token[] } {
+	const tokens = lexer.lexer(source);
+	if (!DRAFT_OPENER.test(source) || /\r(?!\n)/.test(source)) return { markdown: source, tokens };
+
+	const lines = source.split("\n");
+	let line = 0;
+	let repairedThrough = -1;
+	for (const token of tokens) {
+		const start = line;
+		for (let n = token.raw.indexOf("\n"); n !== -1; n = token.raw.indexOf("\n", n + 1)) line++;
+		if (start <= repairedThrough || !isFencedCode(token)) continue;
+		const opener = lines[start]?.replace(/\r$/, "") ?? "";
+		if (!DRAFT_OPENER.test(opener) || !token.raw.startsWith(opener + "\n")) continue;
+
+		let count = 0;
+		let last = start;
+		for (let i = start + 1; i < lines.length; i++) {
+			if (BARE_FENCE.test(lines[i])) {
+				last = i;
+				count++;
+				// An odd fence could be the outer close. Respect a blank line after it as a block boundary.
+				if (count % 2 === 1 && lines[i + 1]?.trim() === "") break;
+			} else if (FENCE_BOUNDARY.test(lines[i])) {
+				break;
+			}
+		}
+		// deliberate: adjacent bare blocks can look like a draft. Only an explicit longer
+		// outer fence or a tilde outer fence can disambiguate the model's intent.
+		if (count < 3 || count % 2 === 0) continue;
+		lines[start] = "`" + lines[start];
+		lines[last] = "`" + lines[last];
+		repairedThrough = last;
+	}
+	if (repairedThrough === -1) return { markdown: source, tokens };
+	const markdown = lines.join("\n");
+	return { markdown, tokens: lexer.lexer(markdown) };
+}
+
 /**
  * Extracts fenced code blocks and blockquotes, including ones nested in lists and blockquotes,
  * in document order.
  */
 export function extractBlocks(markdown: string): CodeBlock[] {
 	const blocks: CodeBlock[] = [];
-	walk(lexer.lexer(markdown), (token, inQuote) => {
+	walk(lexCopyMarkdown(markdown).tokens, (token, inQuote) => {
 		const block = blockFor(token, inQuote);
 		if (block) blocks.push(block);
 	});
@@ -73,7 +115,8 @@ function continuationOf(prefix: string): string {
  * nested in lists and quotes. Nested labels reuse the block's indentation and `>` markers so the
  * surrounding list or quote stays intact.
  */
-export function labelMarkdown(markdown: string, idFor: (block: CodeBlock) => number | undefined): string {
+export function labelMarkdown(source: string, idFor: (block: CodeBlock) => number | undefined): string {
+	const { markdown, tokens } = lexCopyMarkdown(source);
 	const lines = markdown.split("\n");
 	// Line index -> labels to insert above it, outermost first, with the source prefix (indentation,
 	// markers) of that line. A quote that opens with a fence shares its first line with the code block.
@@ -81,7 +124,7 @@ export function labelMarkdown(markdown: string, idFor: (block: CodeBlock) => num
 	let cursor = 0;
 	// Every block is resolved in document order, so numbering matches extractBlocks(). Token raws are
 	// de-indented for nested blocks, so each one is located by its first line, scanning forward.
-	walk(lexer.lexer(markdown), (token, inQuote) => {
+	walk(tokens, (token, inQuote) => {
 		const isQuote = token.type === "blockquote" && !inQuote;
 		// Locate every fence and outer quote, even empty ones with no number, so the scan moves past them.
 		if (!isQuote && !isFencedCode(token)) return;

@@ -128,6 +128,43 @@ test("labels sharing a line each take their own list marker", () => {
 	);
 });
 
+test("copies and labels a draft with nested bare fences as one block", () => {
+	const body = "Before\n```\ninner code\n```\nAfter\n```\nmore code\n```\nEnd";
+	for (const lang of ["md", "markdown"]) {
+		const prefix = "Here is the draft:\n\n";
+		const source = prefix + "```" + lang + "\n" + body + "\n```\n\nOutside the draft.";
+		const registry = new BlockRegistry();
+		assert.deepEqual(registry.addAll(source), [{ id: 1, lang, text: body }]);
+		const labelled = labelMarkdown(source, (block) => registry.add(block).id);
+		assert.equal(labelled, prefix + "`#1`\n````" + lang + "\n" + body + "\n````\n\nOutside the draft.");
+		assert.equal(registry.size, 1);
+		assert.deepEqual(extractBlocks(labelled), [{ lang, text: body }]);
+	}
+});
+
+test("recovers one nested pair without consuming a later standalone block", () => {
+	const body = "Before\n```\ninner code\n```\nAfter";
+	const source = "```md\n" + body + "\n```\n\n```\nstandalone\n```";
+	assert.deepEqual(extractBlocks(source.replaceAll("\n", "\r\n")), [
+		{ lang: "md", text: body },
+		{ lang: "", text: "standalone" },
+	]);
+});
+
+test("keeps separate blocks apart across backtick, tilde, and longer fences", () => {
+	for (const [open, close] of [["```sh", "```"], ["~~~sh", "~~~"], ["````", "````"], ["  ``` sh", "  ```"]]) {
+		const source = ["```md", "draft", "```", "Example:", open, "script", close, "```", "plain", "```"].join("\n");
+		assert.deepEqual(extractBlocks(source).map((block) => block.text), ["draft", "script", "plain"], open);
+	}
+});
+
+test("leaves blank-separated blocks, valid outer fences, and literal HTML alone", () => {
+	assert.deepEqual(extractBlocks("```md\ndraft\n```\n\n```\nplain\n```").map((block) => block.text), ["draft", "plain"]);
+	assert.deepEqual(extractBlocks("````md\n```\ninner\n```\n````"), [{ lang: "md", text: "```\ninner\n```" }]);
+	const html = "<pre>\n```md\na\n```\nb\n```\nc\n```\n</pre>";
+	assert.equal(labelMarkdown(html, () => 1), html);
+});
+
 test("leaves markdown without code untouched", () => {
 	const md = "Just *prose*.\n\nNothing to copy.";
 	assert.equal(

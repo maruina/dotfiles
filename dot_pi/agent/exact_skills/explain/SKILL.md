@@ -10,7 +10,7 @@ Help the user understand the current topic. Start from the reader's question and
 - If the user explicitly selects a representation, honor that choice when the evidence and destination support it; no Jev call is needed. Explain missing evidence instead of inventing facts to complete the shape.
 - A prose route is a successful assessment, not an instruction to try again. An unavailable assessment is not a prose judgment: use your own judgment and distinguish the fallback if reporting how the representation was selected.
 - Ground every node, arrow, comparison cell, and measurement in the evidence. Keep unknown relationships in prose and label proposed behavior as proposed.
-- Respect the requested output format. Prefer text trees, tables, diffs, and pseudocode for terminal output. Use Mermaid only when the destination supports it. Do not create files or open a browser for a chat-only or read-only request.
+- Respect the requested output format. Use text trees, tables, diffs, and pseudocode when they explain the facts more clearly. For interactive Pi chat, include supported Mermaid types among the available representations unless `markdown.mermaid` is `off`. Use the destination's renderer and available width to decide which types fit. Do not create files or open a browser for a chat-only or read-only request.
 - Start with one focused representation. Add another only when it answers a different part of the reader's question. Put a short takeaway beside each visual rather than repeating the same explanation in prose.
 
 ## Author the selected representation
@@ -65,6 +65,8 @@ sequenceDiagram
     UI->>Daemon: send expanded prompt
     Daemon-->>UI: stream result
 ```
+
+- Use Mermaid `pie showData` for a few measured parts of one meaningful whole. State the whole and units in the title or nearby prose. Use a table or bar chart for exact comparisons or values that do not share a whole.
 
 - Use `diff` when the point is what changes and the surrounding shape already exists. Match the diff shape to the topic.
 

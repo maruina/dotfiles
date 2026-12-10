@@ -1,6 +1,6 @@
 ---
 name: mermaid-best-practices
-description: Write correct, well-structured Mermaid diagrams. Use when creating or editing any Mermaid diagram — sequence diagrams, flowcharts, class diagrams, state machines, ER diagrams, architecture diagrams, XY charts, Gantt charts, mindmaps, timelines, and more. Load proactively when adding diagrams to runbooks, design docs, or documentation.
+description: Write correct, well-structured Mermaid diagrams. Use when creating or editing any Mermaid diagram — sequence diagrams, flowcharts, class diagrams, state machines, ER diagrams, architecture diagrams, pie and XY charts, Gantt charts, mindmaps, timelines, and more. Load proactively when adding diagrams to runbooks, design docs, or documentation.
 ---
 # Mermaid Best Practices
 Use for `.mmd` files and fenced ` ```mermaid ` blocks. Output fenced code blocks unless writing a standalone `.mmd` file.
@@ -13,10 +13,18 @@ Use for `.mmd` files and fenced ` ```mermaid ` blocks. Output fenced code blocks
 | Type or data model | `classDiagram` or `erDiagram` |
 | Lifecycle/state machine | `stateDiagram-v2` |
 | Time-series or category comparison | `xychart-beta` |
+| Parts of one whole | `pie` |
 | Schedule | `gantt` |
 | Timeline | `timeline` |
 | Infrastructure topology | `architecture-beta` |
 | Branch history | `gitGraph` |
+
+## Interactive Pi 1.9.0
+- Use a top-level `mermaid` fence in chat or in an expanded branch or compaction summary. Pi renders supported diagrams without a user-installed transformer. If you write an extension transformer for these summaries, opt in with `messageTypes: ["summary"]` and preserve Mermaid fences and syntax. See [Markdown transformers](https://docs.pi.dev/latest/extensions#piregistermarkdowntransformertransformer-options).
+- `markdown.mermaid` defaults to `streaming`. Use `final` to render after streaming ends or `off` to keep the source code blocks. Keep diagrams narrow because Pi leaves the source visible when the diagram does not fit. See [Display settings](https://docs.pi.dev/latest/settings#terminal-and-display).
+- Pi supports flowcharts, sequence, state, class, and ER diagrams, plus `pie`, `mindmap`, `timeline`, and `gitGraph`. For `xychart-beta`, `gantt`, or `architecture-beta`, use a table, text tree, or other format that answers the same question in Pi. Use the original diagram type when the destination supports it.
+- Pi renders `pie` as labeled horizontal bars. Use `showData` to include the raw values. Use `classDef` and `:::class` for optional node styling. Keep the meaning in the labels so it does not depend on color.
+- Use `click Node "https://example.com/docs"` in flowcharts or `link Node "https://example.com/docs"` in class diagrams. Pi makes the node label clickable when the terminal supports OSC 8 and `terminal.hyperlinks` permits it. Put important links in nearby Markdown too, so readers can still find them without clickable labels.
 
 ## Syntax patterns
 Sequence:
@@ -34,6 +42,22 @@ flowchart TD
     A[Start] --> B{Decision}
     B -- yes --> C[Action]
     B -- no --> D[Other]
+```
+
+Pie:
+```mermaid
+pie showData
+    title Requests by outcome (100 requests)
+    "Succeeded" : 90
+    "Failed" : 10
+```
+
+Flowchart with an optional style and link:
+```mermaid
+flowchart TD
+    A[API] --> B[Runbook]:::reference
+    classDef reference stroke:#4682b4,font-weight:bold
+    click B "https://example.com/runbook"
 ```
 
 State:

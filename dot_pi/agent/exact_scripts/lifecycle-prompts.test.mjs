@@ -135,7 +135,7 @@ test("lifecycle prompts separate slice readiness from post-publication gates", (
   assert.match(prompt("plan.md"), /For each gate, name the first action it blocks and require evidence before that action/);
   assert.match(prompt("systematic-review.md"), /name the first action each blocks/);
   const execute = prompt("execute.md");
-  assert.match(execute, /If the current slice cannot run safely as approved or a required pre-publication check depends on publication, merge, or rollout, stop/);
+  assert.match(execute, /Stop and request an approved plan correction[^\n]*a task checkbox requires unavailable live credentials or depends on publication\/merge\/rollout/);
   assert.match(execute, /If a finding affects only a later slice or a post-publication gate, continue the current slice/);
   const verify = prompt("verify.md");
   assert.match(verify, /A missing pre-publication check or prerequisite returns `BLOCKED`/);

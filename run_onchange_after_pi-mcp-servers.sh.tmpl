@@ -73,5 +73,10 @@ pi mcp add b2-mcp \
   -- mise --cd / exec -- npx -y @backblaze-labs/b2-mcp
 {{ end }}
 
+pi mcp add superlogical \
+  --url "https://www.superlogical.com/rex/community-mcp" \
+  --exposure deferred \
+  --description 'Search community feedback from the Rex Beta Discord, the Rex changelog, and the Rex documentation.'
+
 # mcp.json can contain the Home Assistant connect URL; keep it user-readable only.
 chmod 600 "$HOME/.pi/agent/mcp.json"

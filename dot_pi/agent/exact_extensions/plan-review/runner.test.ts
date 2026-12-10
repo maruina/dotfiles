@@ -331,6 +331,7 @@ test("buildFollowupMessage fences findings as untrusted data and separates fix a
   assert.match(message, /2\. For each Critical or High `factual-or-structural` finding with an unambiguous fix, edit `\/repo\/plans\/demo\/plan\.md` directly/);
   assert.match(message, /commit only that file with `docs: update demo implementation plan`/);
   assert.match(message, /`architectural-or-scope` finding.*ask the user before you edit/);
+  assert.match(message, /5\. When the fixes are committed, offer `\/plan-review \/repo\/plans\/demo\/plan\.md` only if an `architectural-or-scope` change materially altered the design or a critical area; otherwise offer `\/stage-runner \/repo\/plans\/demo\/plan\.md` or `\/execute \/repo\/plans\/demo\/plan\.md`\./);
   assert.match(message, /Critical · architectural-or-scope\n````text\ntitle: Scope creep\n[\s\S]*\n````/);
   assert.match(message, /High · factual-or-structural\n```text\ntitle: Wrong path/);
   assert.match(message, /### Medium and Low notes[\s\S]*Low · factual-or-structural/);

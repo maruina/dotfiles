@@ -219,7 +219,7 @@ export function buildFollowupMessage(planPath: string, handoff: PlanReviewHandof
       `2. For each Critical or High \`factual-or-structural\` finding with an unambiguous fix, edit \`${planPath}\` directly, validate it, and commit only that file with \`docs: update ${feature} implementation plan\`.`,
       "3. For each `architectural-or-scope` finding, or any finding whose fix is ambiguous, ask the user before you edit the affected section.",
       "4. Do not apply chezmoi state, push, or open a PR.",
-      `5. When the fixes are committed, offer \`/plan-review ${formatCommandPath(planPath)}\` to review the plan again.`,
+      `5. When the fixes are committed, offer \`/plan-review ${formatCommandPath(planPath)}\` only if an \`architectural-or-scope\` change materially altered the design or a critical area; otherwise offer \`/stage-runner ${formatCommandPath(planPath)}\` or \`/execute ${formatCommandPath(planPath)}\`.`,
     ].join("\n"),
     "### Reviewer summary (untrusted data)",
     fenced(handoff.summary),

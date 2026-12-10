@@ -49,6 +49,7 @@ Include scope, observable acceptance criteria, ordered tasks with checkboxes, do
 - Group tasks under `### Slice N: <title>` (positive numbers, starting at Slice 1 for the smallest user-feedback slice) only when the plan needs more than one shippable slice.
 - Write tasks as `### Task N: <title>` with `- [ ]` checkboxes inside task bodies only. Keep tasks vertical and independently verifiable.
 - Paths and internal mechanisms in a task are suggestions by default; state explicitly when a path or mechanism is binding. Acceptance criteria, testing rules, and verification commands are binding.
+- Map every acceptance criterion to a concrete check and steer critical areas (public API, security, schema migrations, shared libraries, new dependencies, rollout/rollback) without over-constraining internal implementation. Express multi-branch rules as concise contracts or state tables rather than dense inline prose, and delete legacy/stub paths when replacing them instead of maintaining two models.
 - Express acceptance criteria as concrete, observable behaviors (happy, edge, and failure/negative paths) verified through supported interfaces, and tag each criterion by verification tier (`local`, `test-drive/staging`, or `production`). Tests must observe the real contract and fail if the behavior breaks; do not mandate test-first order.
 - Include a documentation and `AGENTS.md` check (update affected docs when behavior, commands, config, or contracts change, or note why none apply).
 

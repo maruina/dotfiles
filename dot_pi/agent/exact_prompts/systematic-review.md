@@ -14,7 +14,7 @@ Keep the review itself read-only: report findings before touching anything. Afte
 </HARD-GATE>
 
 ## Plan review child
-When the input contains `Run values for the /plan-review child`, keep repository files read-only. Skip `resolve-worktree` and `feature-worktree` because `/plan-review` resolves the worktree, pins the `plan.md` blob, and checks that the worktree and `HEAD` stay unchanged. Review the plan with the `### Plan review` focus. Call `submit_stage_handoff` with `summary`, `reviewedBlob` set to the expected blob from the run values, and `findings` (`[]` when none). Give each finding `severity` (`critical`, `high`, `medium`, or `low`), `category`, `title`, `evidence` (`file:line`), `why`, and `suggestedFix`. Set `category` to `factual-or-structural` when the fix is an unambiguous correction, such as a wrong path, command, type, or task order. Set it to `architectural-or-scope` when the fix changes the design, scope, or a product decision. Skip `## Fix findings` and `## Handoff`.
+When the input contains `Run values for the /plan-review child`, keep repository files read-only. Skip `resolve-worktree` and `feature-worktree` because `/plan-review` resolves the worktree, pins the `plan.md` blob, and checks that the worktree and `HEAD` stay unchanged. Review the plan with the `### Plan review` focus. Call `submit_stage_handoff` with `summary`, `reviewedBlob` set to the expected blob from the run values, and `findings` (`[]` when none). Give each finding `severity` (`critical`, `high`, `medium`, or `low`), `category`, `title`, `evidence` (`file:line`), `why`, and `suggestedFix`. Reserve `critical` and `high` for broken contracts, wrong repository facts, unrunnable stage order, or unaddressed critical-area risks (public API, security, schema, rollout/rollback); classify minor edge-case or phrasing seams that tests can settle during execution as `medium` or `low`. Set `category` to `factual-or-structural` when the fix is an unambiguous correction, such as a wrong path, command, type, or task order. Set it to `architectural-or-scope` when the fix changes the design, scope, or a product decision. Skip `## Fix findings` and `## Handoff`.
 
 ## Target resolution
 Load `skill-loader` first.
@@ -33,6 +33,7 @@ Load `skill-loader` first.
 
 ### Plan review
 - Every requirement maps to a task or explicit follow-up, and scope stays within the smallest user-feedback slice
+- Plan steers critical areas (public API, security, schema migrations, shared libraries, new dependencies, rollout/rollback) without over-constraining internal implementation; flag unnecessary dual/legacy paths or brittle micro-spec prose
 - Stage order is sound: pre-publication checks do not depend on publication, merge, or rollout; post-publication gates live under `## Post-publication validation` as plain bullets (not checkboxes) and name the first action each blocks, with owner, trigger, and expected evidence
 - Referenced paths, commands, types, flags, and consumers of shared APIs/schemas exist and match the repository
 - Tasks are vertical, safely ordered, and independently verifiable with concrete observable acceptance criteria (including failure/negative paths where applicable)

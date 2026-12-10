@@ -105,6 +105,14 @@ test("phaseDisplay reports tool and model stalls and separates recovery time", (
   assert.equal(summary, "Done | agent 00:07 (execute 00:05 · verify 00:02) | recovery 00:09 (active 00:03 · wait 00:06)");
 });
 
+test("Stage Runner adds the publication summary before the run ID in the transcript", () => {
+  const entries: string[] = [];
+  const display = phaseDisplay(() => {}, (entry) => entries.push(entry), () => {});
+  const summary = "Verify independently, then push the verified commit and create a draft PR.";
+  display.onEvent({ type: "run-start", runId: "run-1", summary });
+  assert.deepEqual(entries, [summary, "Run started: run-1"]);
+});
+
 test("Stage Runner renders a persisted completion PR as a terminal link", () => {
   let renderer: Parameters<ExtensionAPI["registerEntryRenderer"]>[1] | undefined;
   stageRunner({

@@ -347,6 +347,7 @@ export function registerStageRunner(pi: ExtensionAPI, {
       startDisplay();
       const models = await chooseStageModels(ctx, signal, overrides, writers, nextStage);
       if (!models) return undefined;
+      signal.throwIfAborted();
       const runId = await execute({
         dbPath,
         runsDir,
@@ -381,7 +382,7 @@ export function registerStageRunner(pi: ExtensionAPI, {
       const plan = path.resolve(ctx.cwd, parsed.target);
       runPlanWorkflow(
         ctx,
-        parsed.continueFromPlan ? "Continue stage runner and publish?" : "Start stage runner and publish?",
+        "Allow startup force-push?",
         parsed.overrides,
         async () => {
           if (!parsed.continueFromPlan) return { writers: [] };

@@ -44,6 +44,12 @@ A hidden `user-context` extension injects current repository, branch, pull reque
 ## Session Search
 When the user refers to a previous session or needs past session context, query the local Trajectory SQLite cache with `trajectory_schema` and `trajectory_query` (`sessions`, `turns`, `turns_fts` FTS5 over `input_prompt` and `agent_response`, `tool_calls`, and `tool_call_search` FTS5 over tool inputs and outputs). Fall back to reading raw session JSONL files under `~/.pi/agent/sessions/` when Trajectory is unavailable.
 
+## 1Password agent vault
+- Pi sessions run with `OP_SERVICE_ACCOUNT_TOKEN` injected at launch (the fish `pi` wrapper reads macOS keychain item `pi-agent-sa`). Every `op` call in an agent shell therefore authenticates as the `pi-agent` service account: read-only access to the `agent` vault only; `Private` and other built-in vaults are unreachable. Treat a `Private` access error inside a session as the boundary working, not as a failure to work around.
+- The `agent` vault holds only service tokens the agent needs (Tavily, Datadog pup-cli keys, Typesafe, Opencode, Home Assistant connect URL). Pi model keys resolve from it through `!op read` in `~/.pi/agent/auth.json` and `models.json`.
+- Do not move SSH keys, the SOPS age keys, or cluster-bound secret fields into `agent`; they stay in `Private` behind the 1Password desktop app and SSH agent. Add new agent-facing service tokens to `agent` instead.
+- Token locations: macOS login keychain (`pi-agent-sa`, read at pi launch) and a recovery copy in `Private/pi-agent service account` that nothing reads automatically. To rotate, create a fresh token with `op service-account create`, update the keychain with `security add-generic-password -s pi-agent-sa -a $USER -w <token> -U`, and re-save the Private copy; vault access and permissions are immutable, so a scope change requires a new service account.
+
 ## Tool Use
 - Use `gh` for GitHub operations.
 - GitHub has two authenticated accounts on `github.com`; check `gh auth status` before operations that depend on organization access.

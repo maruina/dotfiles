@@ -559,10 +559,14 @@ test("runPlan executes 2 slices, simplifies, verifies, publishes draft PR, and r
       prefix: [h.piBin],
       env: h.env,
       signal: AbortSignal.timeout(30_000),
-      confirm: async () => true,
+      confirm: async () => assert.fail("A normal start must not ask for publication approval"),
       onEvent: (e) => events.push(e),
     });
 
+    const started = events[0];
+    assert.ok(started?.type === "run-start");
+    assert.equal(started.runId, runId);
+    assert.match(started.summary ?? "", /pinned main at [a-f0-9]+.*push the verified commit.*maruina\/demo into main.*create a draft PR/);
     const published = events.find((e) => e.type === "published");
     assert.ok(published && published.type === "published");
     assert.equal(published.url, "https://github.com/maruina/demo/pull/7");
@@ -588,9 +592,11 @@ test("runPlan executes 2 slices, simplifies, verifies, publishes draft PR, and r
   }
 });
 
-test("declining confirmation stops before any child runs or remote push happens", async () => {
-  const h = createHarness();
+test("declining a startup rewrite leaves local and remote HEAD unchanged", async () => {
+  const h = createHarness({ stacked: true });
   try {
+    const originalHead = git(h.repoDir, "rev-parse", "HEAD");
+    git(h.repoDir, "push", h.remoteDir, "maruina/demo");
     await assert.rejects(
       () =>
         runPlan({
@@ -604,13 +610,17 @@ test("declining confirmation stops before any child runs or remote push happens"
           prefix: [h.piBin],
           env: h.env,
           signal: AbortSignal.timeout(15_000),
-          confirm: async () => false,
-          onEvent: () => {},
+          baseBranch: STACK_BASE,
+          confirm: async (summary) => {
+            assert.match(summary, /force-push maruina\/demo with a lease/);
+            return false;
+          },
+          onEvent: () => assert.fail("Declining a startup rewrite must not start a run"),
         }),
       /Publication declined/,
     );
-    const refs = git(h.remoteDir, "show-ref");
-    assert.doesNotMatch(refs, /refs\/heads\/maruina\/demo/);
+    assert.equal(git(h.remoteDir, "rev-parse", "refs/heads/maruina/demo"), originalHead);
+    assert.equal(git(h.repoDir, "rev-parse", "HEAD"), originalHead);
     const store = new StageStore(h.dbPath);
     assert.equal(store.getLock(h.repoDir), undefined);
     store.close();

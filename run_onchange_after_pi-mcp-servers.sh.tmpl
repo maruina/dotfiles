@@ -51,7 +51,7 @@ pi mcp add trajectory \
 
 # The connect URL is the only Home Assistant credential; resolve it from
 # 1Password at apply time so it never lives in fish env or chezmoi source.
-ha_url="$(op read 'op://Private/Home Assistant/mcp_url')"
+ha_url="$(op read 'op://agent/Home Assistant/mcp_url')"
 
 pi mcp add ha-mcp \
   --url "$ha_url" \

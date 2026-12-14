@@ -95,15 +95,29 @@ set -gx PATH $PATH $GOBIN $GOPATH/bin
 # AI Providers
 # set -gx OPENROUTER_API_KEY '{{ onepasswordRead "op://Private/OpenRouter/openrouter-api-key" }}'
 
+# Pi resolves `!op read` model keys eagerly at startup, before extension
+# factories run, so a fresh pi launch without the token falls back to the
+# 1Password desktop app and asks for Touch ID. Wrap pi to inject the keychain
+# token into the pi process env only; an extension cannot cover model keys.
+function pi --wraps pi --description "pi with the pi-agent service account token"
+    set -l token (security find-generic-password -s pi-agent-sa -w 2>/dev/null | string trim)
+    if test -n "$token"
+        set -lx OP_SERVICE_ACCOUNT_TOKEN $token
+        command pi $argv
+    else
+        command pi $argv
+    end
+end
+
 set -gx SSH_AUTH_SOCK "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
 
 # Required for pup CLI
 set -gx DD_SITE datadoghq.eu
-set -gx DD_API_KEY '{{ onepasswordRead "op://Private/Datadoghq Sandbox/pup-cli-api-key" }}'
-set -gx DD_APP_KEY '{{ onepasswordRead "op://Private/Datadoghq Sandbox/pup-cli-app-key" }}'
+set -gx DD_API_KEY '{{ onepasswordRead "op://agent/Datadoghq Sandbox/pup-cli-api-key" }}'
+set -gx DD_APP_KEY '{{ onepasswordRead "op://agent/Datadoghq Sandbox/pup-cli-app-key" }}'
 
 # Tavily agentic web search
-set -gx TAVILY_API_KEY '{{ onepasswordRead "op://Private/Tavily/api-key" }}'
+set -gx TAVILY_API_KEY '{{ onepasswordRead "op://agent/Tavily/api-key" }}'
 
 {{- end }}
 

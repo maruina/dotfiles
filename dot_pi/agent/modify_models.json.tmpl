@@ -68,12 +68,12 @@ managed=$(cat <<'JSON'
 {
   "providers": {
     "typesafe": {
-      "apiKey": "!op read --no-newline 'op://Private/Typesafe/api-key-bonehunters'"
+      "apiKey": "!op read --no-newline 'op://agent/Typesafe/api-key-bonehunters'"
     },
     "opencode-zen-free": {
       "baseUrl": "https://opencode.ai/zen/v1",
       "api": "openai-completions",
-      "apiKey": "!op read --no-newline 'op://Private/Opencode/api-key'",
+      "apiKey": "!op read --no-newline 'op://agent/Opencode/api-key'",
       "authHeader": true,
       "models": [
         {

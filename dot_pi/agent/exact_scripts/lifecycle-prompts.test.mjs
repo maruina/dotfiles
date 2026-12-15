@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -64,8 +65,26 @@ test("retired prompts and legacy migrations are absent and unreferenced", () => 
   const learn = prompt("learn.md");
   assert.doesNotMatch(learn, /Datadog\/Compound\/dotfiles-chezmoi-execute-template-profile\.md/);
   assert.doesNotMatch(learn, /\/compound\b/);
-  const agents = readFileSync(path.join(agentDir, "AGENTS.md"), "utf8");
+  const agents = readFileSync(path.join(agentDir, existsSync(path.join(agentDir, "AGENTS.md.tmpl")) ? "AGENTS.md.tmpl" : "AGENTS.md"), "utf8");
   assert.doesNotMatch(agents, /\/compound\b/);
+});
+
+test("1Password agent vault guidance renders only for the personal profile", {
+  skip: !existsSync(path.join(agentDir, "AGENTS.md.tmpl")),
+}, () => {
+  const template = readFileSync(path.join(agentDir, "AGENTS.md.tmpl"), "utf8");
+  const render = (profile) => execFileSync("chezmoi", [
+    "--source", path.resolve(agentDir, "../.."),
+    "--override-data", JSON.stringify({ profile }),
+    "execute-template",
+  ], { input: template, encoding: "utf8" });
+  const personal = render("personal");
+  const work = render("work");
+  assert.match(personal, /## 1Password agent vault\n/);
+  assert.match(personal, /OP_SERVICE_ACCOUNT_TOKEN/);
+  assert.match(personal, /pi-agent-sa/);
+  assert.doesNotMatch(work, /1Password agent vault|OP_SERVICE_ACCOUNT_TOKEN|pi-agent-sa|hp-gen8-ilo|retrostation/);
+  assert.equal(personal.replace(/## 1Password agent vault\n[\s\S]*?(?=## Tool Use\n)/, ""), work);
 });
 
 test("stage-runner contract hooks match lifecycle prompts", () => {

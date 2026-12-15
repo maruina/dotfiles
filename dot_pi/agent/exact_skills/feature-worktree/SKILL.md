@@ -14,7 +14,7 @@ Put all writes and commits in a feature worktree. Keep the base checkout on its 
 
 ## Create a worktree
 1. Fetch the latest default branch: `git fetch origin`.
-2. Name the branch `maruina/<ticket-or-feature>` per `AGENTS.md`.
+2. Name the branch with `maruina jira-ticket <KEY> [description]` when a Jira ticket exists, otherwise `maruina branch-name <description>`; both print the `maruina/<ticket-or-feature>` name.
 3. From the base checkout, run `wt switch --create <branch> --base origin/<default-branch> --no-cd --format=json --yes`. Capture the JSON result and use its `path` field as the worktree path. Check the exit status and stop on failure; inspect the result and Git state before any retry because a hook can fail after creation.
 4. Worktrunk uses the configured profile root and lowercases the branch name with `/` replaced by `-`. `WORKTREES_ROOT` alone does not override this path; set `WORKTRUNK_WORKTREE_PATH` explicitly when a different root is required.
 5. Confirm the base checkout remains on its original branch and HEAD, then switch context to the new worktree before reading or changing repository files.

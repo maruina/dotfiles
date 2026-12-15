@@ -92,9 +92,6 @@ set -gx GOPATH (go env GOPATH)
 set -gx GOBIN (go env GOBIN)
 set -gx PATH $PATH $GOBIN $GOPATH/bin
 
-# AI Providers
-# set -gx OPENROUTER_API_KEY '{{ onepasswordRead "op://Private/OpenRouter/openrouter-api-key" }}'
-
 # Pi resolves `!op read` model keys eagerly at startup, before extension
 # factories run, so a fresh pi launch without the token falls back to the
 # 1Password desktop app and asks for Touch ID. Wrap pi to inject the keychain

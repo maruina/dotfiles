@@ -31,7 +31,7 @@ Every lifecycle, code-change, review, and troubleshooting slash-command template
 Each lifecycle prompt is the source of truth for its stage.
 
 ## Git and Worktrees
-- Use `maruina/jira-ticket` when a Jira ticket exists; otherwise use `maruina/branch-name`.
+- Name the branch with `maruina jira-ticket <KEY> [description]` when a Jira ticket exists, otherwise `maruina branch-name <description>`; both print the `maruina/<ticket-or-feature>` branch name.
 - Use Conventional Commits.
 - Start from an updated `main` and keep the base repository checkout on `main`.
 - Keep Datadog repositories under `~/dd`.

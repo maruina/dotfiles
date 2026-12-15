@@ -7,9 +7,18 @@ Library/LaunchAgents/com.matteo.ruina.ddtool-ssh-agent.plist
 {{- if eq .profile "work" }}
 .pi/agent/skills_personal
 run_onchange_tavily-cli-install.sh
-# IT-managed trajectory MCP extension. Keep it out of the exact_ extensions dir.
-.pi/agent/extensions/trajectory
 {{- end }}
+{{- if ne .profile "work" }}
+.config/fish/functions/brew.fish
+.config/fish/functions/sudo.fish
+{{- end }}
+renovate.json
+
+# The Trajectory app's managed installer owns the pi extension in this
+# directory (session capture plus the trajectory_status and
+# trajectory_incognito tools). Ignore it so the exact_ extensions dir never
+# deletes it and the installer never fights an apply.
+.pi/agent/extensions/trajectory
 .pi/agent/node_modules
 
 # Keep repository-specific agent guidance out of ~/AGENTS.md.

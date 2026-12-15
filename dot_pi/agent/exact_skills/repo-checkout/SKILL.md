@@ -1,11 +1,22 @@
 ---
 name: repo-checkout
-description: Resolve a GitHub repository reference to a local main checkout. Use when asked to check out a repo, clone a repo, or find where a repo lives locally, or when a GitHub repo URL has no local checkout. Locates an existing clone under the known roots, clones into the correct root when missing, and hands off branch worktree creation to the worktree convention. Main checkouts only; defer worktree discovery to the resolve-worktree skill.
+description: Resolve a GitHub repository reference to a local main checkout. Use for every ddoghq or ddoghq-sandbox GitHub file or directory link, even when a checkout exists; update main and read locally instead of using gh or web fetches. Also use when asked to check out a repo, clone a repo, or find where a repo lives locally, or when a GitHub repo URL has no local checkout. Locates or clones main checkouts and hands off branch work to feature-worktree.
 ---
 # Repo Checkout
 Resolve a repository reference such as `ORG/REPO` or a GitHub URL to a local main checkout, cloning it when no checkout exists.
 
 Scope is main checkouts only. For existing worktrees, use the `resolve-worktree` skill instead.
+
+## Datadog GitHub file and directory links
+For `https://github.com/ORG/REPO/blob/REF/PATH` and `https://github.com/ORG/REPO/tree/REF/PATH`, apply this procedure only when `ORG` is exactly `ddoghq` or `ddoghq-sandbox`. It takes precedence over the general locate order below, even when the current directory is a checkout of that repository.
+
+1. Check `~/dd/REPO`. Verify that `origin` points to exactly `ORG/REPO` before using or updating it. If the path exists but is not the matching main checkout, stop and ask; do not overwrite it or use a different repository with the same name.
+2. If the path is missing, create `~/dd` and clone with `git clone --branch main git@github.com:ORG/REPO ~/dd/REPO`. Use the existing SSH agent; no `gh` call is needed.
+3. Before each read request, confirm that the checkout is on `main` and that `git -C ~/dd/REPO status --porcelain` is empty. Run `git -C ~/dd/REPO pull --ff-only origin main`, then confirm that `HEAD` equals `refs/remotes/origin/main` so local-only commits are not presented as upstream content. If a check or update fails, report the blocker and ask; do not switch branches, stash, reset, rebase, discard changes, or silently read stale content.
+4. For a `main` link, read the file from the updated checkout with the file tools. Honor line fragments such as `#L10-L20`. For an explicit non-`main` branch, tag, or commit, fetch the requested ref from the verified `origin` and read its content locally with `git show` (or list a directory with `git ls-tree`), without changing the main checkout. Do not substitute `main` for the linked revision. Resolve refs containing `/` against repository refs rather than assuming the first path segment is the complete ref; ask if the ref/path split is ambiguous.
+5. Report the local path and revision used. Do not use `gh api`, the GitHub contents API, raw URLs, or web fetches to read the linked repository content. If local access fails, report the failure instead of changing access methods without approval.
+
+PR and issue metadata still use `gh`. This procedure does not change file-reading behavior for `DataDog` or any other owner, or the general clone policy below.
 
 ## Inputs
 Accept any of:

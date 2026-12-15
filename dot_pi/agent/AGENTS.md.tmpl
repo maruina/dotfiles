@@ -44,6 +44,7 @@ A hidden `user-context` extension injects current repository, branch, pull reque
 ## Session Search
 When the user refers to a previous session or needs past session context, query the local Trajectory SQLite cache with `trajectory_schema` and `trajectory_query` (`sessions`, `turns`, `turns_fts` FTS5 over `input_prompt` and `agent_response`, `tool_calls`, and `tool_call_search` FTS5 over tool inputs and outputs). Fall back to reading raw session JSONL files under `~/.pi/agent/sessions/` when Trajectory is unavailable.
 
+{{ if eq .profile "personal" -}}
 ## 1Password agent vault
 - Pi sessions run with `OP_SERVICE_ACCOUNT_TOKEN` injected by the `pi` fish wrapper (`~/.config/fish/config.fish`, sourced from the chezmoi fish template): pi resolves `!op read` credentials in `auth.json` eagerly at startup, before extension factories run, so the token must already be in the pi process env. Launch `pi` through the wrapper; launched any other way, pi falls back to the 1Password desktop app and asks for Touch ID at startup. Do not reintroduce an extension for this: pi resolves `!op read` credentials before extension factories run, so an extension cannot cover model keys. With the wrapper in place, every `op` call in an agent shell authenticates as the `pi-agent` service account: read/write access to the `agent` vault only (the agent can save items it creates); `Private` and other built-in vaults are unreachable. Treat a `Private` access error inside a session as the boundary working, not as a failure to work around.
 - The `agent` vault holds only service tokens the agent needs (Tavily, Datadog pup-cli keys, Typesafe, Opencode, Home Assistant connect URL, hp-gen8-ilo iLO login). Pi model keys resolve from it through `!op read` in `~/.pi/agent/auth.json` and `models.json`.
@@ -51,8 +52,10 @@ When the user refers to a previous session or needs past session context, query 
 - Do not move SSH keys, the SOPS age keys, or cluster-bound secret fields into `agent`; they stay in `Private` behind the 1Password desktop app and SSH agent. This includes agent-facing keys such as the retrostation SSH key: the 1Password SSH agent does not serve keys from the `agent` vault (moving it there removed it from `ssh-add -l` and broke `ssh retrostation`), so even agent-facing SSH keys stay in `Private`. Add new agent-facing service tokens to `agent` instead.
 - Token locations: macOS login keychain (`pi-agent-sa`, read at pi launch) and a recovery copy in `Private/pi-agent service account` that nothing reads automatically. To rotate, create a fresh token with `op service-account create`, update the keychain with `security add-generic-password -s pi-agent-sa -a $USER -w <token> -U`, and re-save the Private copy; vault access and permissions are immutable, so a scope change requires a new service account.
 
+{{ end -}}
 ## Tool Use
-- Use `gh` for GitHub operations.
+- For GitHub file or directory links in exactly `ddoghq/*` and `ddoghq-sandbox/*`, load `repo-checkout` and read from `~/dd/<repo>`, not through `gh`, the GitHub API, or web fetches. Verify the repository identity, clone it there if missing, and update a clean `main` with a fast-forward-only pull before reading. Preserve explicit branch, tag, or commit references in links; follow the skill's safeguards when the checkout cannot be updated safely. This local-read rule does not apply to `DataDog/*` or other owners, or to PR and issue metadata.
+- Use `gh` for other GitHub operations.
 - GitHub has two authenticated accounts on `github.com`; check `gh auth status` before operations that depend on organization access.
   - Use `matteo-ruina_ddog` only for `ddoghq/*` and `ddoghq-sandbox/*` repositories and searches.
   - Use `maruina` for everything else, including `DataDog/*` repositories and searches.

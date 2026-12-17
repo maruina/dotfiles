@@ -122,7 +122,7 @@ test("read-only and safety-critical prompts declare <HARD-GATE> and required too
   }
 });
 
-test("shared PR body template uses the concise sections in review order", () => {
+test("shared PR body template establishes background before motivation and changes", () => {
   const policyPath = skillsDirs
     .map((dir) => path.join(dir, "reviewable-pr-workflow/references/pr-drafting.md"))
     .find((file) => existsSync(file));
@@ -131,12 +131,20 @@ test("shared PR body template uses the concise sections in review order", () => 
   const template = policy.match(/^```markdown\n([\s\S]*?)^```$/m)?.[1];
   assert.ok(template, "PR body template is missing");
   assert.deepEqual([...template.matchAll(/^## (.+)$/gm)].map((match) => match[1]), [
-    "What is this PR?",
-    "How it works",
-    "Why is it built this way?",
+    "Background",
+    "Motivation",
+    "Changes",
     "Rollout & safety",
     "Tests",
   ]);
+  assert.match(policy, /Start with normal behavior before the problem or fix/);
+  assert.match(policy, /links support the explanation but do not replace it/);
+  assert.match(policy, /two-month reader check/);
+  for (const name of ["pr-create.md", "pr-update.md"]) {
+    assert.match(prompt(name), /background-first/);
+    assert.match(prompt(name), /two-month reader check/);
+  }
+  assert.match(prompt("pr-update.md"), /Preserve the background-first explanation/);
 });
 
 test("prompts wire deterministic helper scripts for each automated operation", () => {

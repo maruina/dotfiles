@@ -23,5 +23,5 @@ Current generated APIs take precedence over all written guidance. Current reposi
 ## Non-negotiables
 - Keep workflow code deterministic; move external side effects into activities.
 - Make activities idempotent, give them explicit timeouts, and heartbeat long-running work.
-- Protect history-sensitive changes with monotonic version gates and evidence from Breaking Change Detection.
+- Protect history-sensitive changes with monotonic version gates and evidence from Breaking Change Detection, unless a repository or service `AGENTS.md` explicitly opts out of workflow versioning.
 - Run the repository-native tests and validation for the detected worker and deployment mode.

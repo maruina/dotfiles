@@ -23,7 +23,9 @@ Explain the change rather than summarize the diff. Give the reader enough contex
 - what the result looks like and who or what consumes it;
 - the important design choices and scope boundaries.
 
-Start with behavior the reader can picture. Introduce subsystem terms and code names only after explaining their purpose. Use short paragraphs and concrete language. Explain each point once. Link to code where it helps the reviewer navigate; do not inventory changed files or symbols.
+Start with normal behavior before the problem or fix. Explain the relevant components, what each does, and any dependency or execution order that makes the problem possible. Introduce subsystem terms and code names with their purpose. Then trace the concrete scenario from trigger through the old behavior to its consequence, and explain why this change is needed. For a feature, explain the missing capability and its effect on the user instead of inventing a failure.
+
+Use enough background that an engineer returning in two months can understand why the change exists without reopening the ticket, companion PRs, or implementation session. Summarize the facts that matter from those sources in the body; links support the explanation but do not replace it. Use short paragraphs and concrete language. Explain each point once. Link to code where it helps the reviewer navigate; do not inventory changed files or symbols.
 
 When a change produces output, show representative output. If it provides multiple formats or interfaces, explain who uses each and when. Use the same scenario across examples so readers can compare them. Keep examples as small as possible without hiding the behavior being explained.
 
@@ -35,14 +37,14 @@ Do not include `## What to look for in this PR` or an equivalent reviewer checkl
 For non-trivial changes, use this structure. For trivial changes, omit sections that add no useful information.
 
 ```markdown
-## What is this PR?
-In one short paragraph, explain the problem, why it matters, and what this change does. Mention a scope boundary only if omitting it would give the reader the wrong expectation. Do not add a separate "Not in this PR" block.
+## Background
+Explain the normal behavior, the role of the relevant components, and the dependencies or execution order needed to understand the problem. Use a concrete scenario to show how the existing behavior causes the failure or leaves a capability missing, and why that consequence matters. Keep the explanation self-contained; do not assume the reader knows the subsystem or linked discussions.
 
-## How it works
-Explain the main behavior from trigger to result in a few steps. Highlight a guard or failure path if it matters to the reader. Use a short example or visual if it explains the behavior better than prose. Do not add a separate change inventory.
+## Motivation
+Explain what requires the change: an observed failure, a changed requirement, or a missing capability. Connect that trigger to the background with specific names and supported facts. Do not repeat the background; combine these sections for a small change if separating them adds no value.
 
-## Why is it built this way?
-Explain the decisions and tradeoffs that matter. Say why the design fits the constraints instead of repeating how it works.
+## Changes
+Explain what this PR changes and how the main parts work together from trigger to result. Connect the changed behavior to the problem above. Include important design choices, tradeoffs, guards, and scope boundaries where they matter. Use a short example or visual when it explains the behavior better than prose. Do not add a file inventory or a separate "Not in this PR" block.
 
 ## Rollout & safety
 Include only material deployment prerequisites, operator checks, rollback or recovery steps, and known limits. Omit this section if none apply.
@@ -56,7 +58,7 @@ Omit optional subsections and examples when they do not improve understanding. U
 Link code references to the file at the PR head SHA with line anchors. Commit links must use `/pull/<pr>/changes/<full-sha>`, never bare `/commit/<sha>` links.
 
 ## Reader check and visual assessment
-Read the opening as a software engineer who has not read the ticket, design, or earlier PRs. Can you tell what happens today, why it matters, and what this PR changes? If not, start with one concrete scenario. Define subsystem terms when they first matter, then use code names and links to help the reviewer navigate. Make clear what this PR delivers and what later work must provide.
+Apply the two-month reader check: read the body as a software engineer returning in two months who does not know this subsystem and has not read the ticket, design, or earlier PRs. Can you explain the normal behavior, the relevant dependencies, the concrete problem and its consequence, why the change was needed, and how it addresses that problem without opening those sources? If not, add the missing background or causal step rather than shortening the body into a diff summary. Define subsystem terms when they first matter, then use code names and links to help the reviewer navigate. Make clear what this PR delivers and what later work must provide.
 
 Read `explain` and its `references/visual-assessment.md`. Before publishing the body, run the Jev assessment on one coherent passage from the drafted PR explanation. Use a full section if it answers one reviewer question and fits the reference's size limit. Include any definitions or example context needed to understand that passage. Make one call, not a series of per-paragraph or per-line calls. Set the reader question to what a reviewer needs to understand about this change, set the destination to a GitHub PR body, and allow only destination-supported representations.
 

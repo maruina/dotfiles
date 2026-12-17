@@ -44,7 +44,7 @@ Read the current body and final branch state. Preserve accurate handwritten cont
 - remove any `## What to look for in this PR` section, preserving relevant constraints and unresolved decisions in the narrative;
 - do not add a manual stack-navigation block; GitHub displays native stack navigation in the PR UI.
 
-Treat the PR body as a coherent explanation of the final change, not a record of the implementation process. Do not replace useful context with a compressed diff summary or restore a reviewer checklist.
+Treat the PR body as a coherent explanation of the final change, not a record of the implementation process. Preserve the background-first explanation of normal behavior, dependencies, and the concrete problem; update it when the final behavior changes. Do not replace useful context with a compressed diff summary or restore a reviewer checklist. Apply the shared drafting policy's two-month reader check before publishing.
 
 Use `## Shared PR drafting` in `reviewable-pr-workflow` to refresh the body.
 

@@ -28,7 +28,9 @@ The Obsidian advisory lookup matched no sections for `pr-validate`, `code review
 
 ## Decisions and limits
 ### Keep existing workspace and evidence collection
-Reuse `workspace.mjs` and `collect.mjs`. Keep their current directory and interfaces so `/pr-cleanup` and tested workspace safety do not need a migration. Before enabling edits, make `ensureWorktree` reject an existing registered worktree that is attached to a branch, locked, or prunable; it currently checks registration and cleanliness but does not enforce detached state on reuse. The directory name `pr-validate-report` remains an internal historical name, not a report feature.
+Reuse `workspace.mjs` and `collect.mjs`. Keep their runtime paths and interfaces so `/pr-cleanup` and tested workspace safety do not need a migration. Rename the source directory from `dot_pi/agent/exact_scripts/pr-validate-report/` to `dot_pi/agent/exact_scripts/exact_pr-validate-report/`; its rendered path remains `~/.pi/agent/scripts/pr-validate-report/`. The parent `exact_scripts/` does not make nested directories exact, so the child needs its own `exact_` prefix to remove retired renderer files. Update the script-reference checks in `lifecycle-prompts.test.mjs` to resolve plain and `exact_`-prefixed source directory segments while still accepting plain rendered paths.
+
+Before enabling edits in the prompt, make `ensureWorktree` reject an existing registered worktree that is attached to a branch, locked, or prunable; it currently checks registration and cleanliness but does not enforce detached state on reuse. Complete and test this helper change before the prompt rewrite. The runtime directory name `pr-validate-report` remains an internal historical name, not a report feature.
 
 “Drop JSON” means no JSON review artifact or report schema. Retain the private scratch `evidence.json` and helper JSON stdout because they carry verified input and workspace paths, not review output. Do not delete old reports from the user's home directory.
 
@@ -58,7 +60,7 @@ Report commands and results concisely, including meaningful experiments that ref
 
 ## Acceptance criteria
 - **AC1 [local]:** `/pr-validate <GitHub PR URL> [context]` remains valid. The prompt loads `skill-loader` first and uses verified workspace helpers. Invalid input, changed head, foreign repository, and dirty worktree behavior retain their existing safe failure paths. Check with prompt contract tests and existing workspace tests.
-- **AC2 [local]:** The prompt produces chat output only. It does not call a renderer, require report JSON/HTML, or open a browser. Renderer-only files are removed and active references are absent. Check with prompt contract tests, file/reference searches, and the full suite.
+- **AC2 [local]:** The prompt produces chat output only. It does not call a renderer, require report JSON/HTML, or open a browser. Renderer-only files are removed from the source, explicit chezmoi file diffs show their target deletions, and active references are absent. Script-reference checks pass with both prefixed source paths and plain rendered paths, and reject missing scripts. Check with prompt contract tests, source-path regression cases, file/reference searches, explicit target previews, and the full suite.
 - **AC3 [local]:** The prompt explicitly permits bounded reproduction-test edits and execution only in the verified detached worktree, preserves fork/unknown-head execution restrictions, and forbids production edits, publication, remote mutations, and destructive cleanup by default. Check with prompt contract tests and a real-Git fixture that proves reproduction files survive rejected reuse and cleanup.
 - **AC4 [local]:** Review instructions require author/stack context checks, hypothesis verification, explicit evidence labels, no speculative blockers, at most six findings under 80 words, suggested fixes, and a clear path to approval. Check with focused prompt contract assertions and independent prompt review.
 - **AC5 [local]:** `/pr-cleanup` retains its helper interface and refuses dirty worktrees. The author-side feedback prompt no longer promises a full `/pr-validate` walkthrough. Check existing cleanup tests, the new artifact-preservation fixture, and reference review.
@@ -66,22 +68,25 @@ Report commands and results concisely, including meaningful experiments that ref
 Prompt assertions establish instruction contracts, not reliable model compliance. Automated tests cannot prove that future reviews reproduce the correct defect, read all relevant context, or meet the intended usefulness. A real review is a user-acceptance check after application, not a prerequisite requiring publication during implementation.
 
 ## Tasks
-### Task 1: Rewrite the review contract
+### Task 1: Harden workspace reuse before permitting test edits
+- [ ] Strengthen `dot_pi/agent/exact_scripts/pr-validate-report/workspace.mjs` reuse checks to reject branch-attached, locked, and prunable worktrees before checkout or edits. Add negative fixtures that prove those paths are not changed.
+- [ ] Add a real-Git workspace test that writes a reproduction test into a verified detached worktree, proves reuse and cleanup refuse the dirty path, and proves the file and both repository HEADs remain unchanged after those refusals. Run workspace and cleanup tests before Task 2; this prerequisite must hold at every committed implementation boundary.
+
+### Task 2: Replace the review contract and retire reports
+Keep the source-directory rename, script-reference resolution, prompt rewrite, and report deletion in one coherent change so no committed state references missing renderer files.
+
+- [ ] Rename `dot_pi/agent/exact_scripts/pr-validate-report/` to `dot_pi/agent/exact_scripts/exact_pr-validate-report/`. Keep runtime references unchanged. Update `lifecycle-prompts.test.mjs` script-reference checks for plain and prefixed source segments and add regression cases for source paths, rendered paths, and missing scripts.
 - [ ] Rewrite `dot_pi/agent/exact_prompts/pr-validate.md` around the decisions above, keeping URL validation, repository identity, SHA verification, untrusted-content handling, account routing, fork restrictions, and tool-specific safety guidance.
 - [ ] Remove report output and checklist-driven verdict rules. Add isolated reproduction-test permissions, hypothesis verification, concise findings, suggested fixes, evidence limits, and artifact retention.
 - [ ] Update only the stale walkthrough reference in `dot_pi/agent/exact_prompts/pr-address-feedback.md`.
 - [ ] Add focused contract tests to `dot_pi/agent/exact_scripts/lifecycle-prompts.test.mjs` for AC1–AC4 and remove the renderer-path expectation.
-
-### Task 2: Remove report-only code and verify artifact safety
-- [ ] Delete only `render.mjs`, `render.test.mjs`, `template.html`, and `example.json` under `dot_pi/agent/exact_scripts/pr-validate-report/`. Keep the collector, workspace helper, and their tests.
-- [ ] Strengthen `workspace.mjs` reuse checks to reject branch-attached, locked, and prunable worktrees before checkout or edits. Add negative fixtures that prove those paths are not changed.
-- [ ] Add a real-Git workspace test that writes a reproduction test into a verified detached worktree, proves reuse and cleanup refuse the dirty path, and proves the file and both repository HEADs remain unchanged after those refusals.
+- [ ] Delete only `render.mjs`, `render.test.mjs`, `template.html`, and `example.json` under `dot_pi/agent/exact_scripts/exact_pr-validate-report/`. Keep the collector, hardened workspace helper, and their tests.
 - [ ] Confirm `/pr-cleanup` and all active helper references still work without renderer files. Do not rewrite archived plans or historical designs.
 - [ ] Check documentation and `AGENTS.md` impact. The prompt owns this lifecycle contract; no global policy or helper interface changes are intended. Update other active documentation only if research finds a directly invalidated statement.
 
 ### Task 3: Verify and prepare the handoff
 - [ ] Run the focused tests below, then the complete test tiers. Resolve failures within scope and record limitations.
-- [ ] Preview chezmoi changes for each changed or removed target from the feature worktree. Confirm that applying removes only the retired renderer files and changes only reviewed prompts.
+- [ ] Preview chezmoi changes for every target in the deployment list below from the feature worktree. Confirm that the changes include the hardened workspace helper, updated workspace and lifecycle tests, both prompts, and only the four intended renderer deletions. Inspect explicit file diffs; an empty directory diff is not proof of no changes.
 
 ## Verification commands
 Obtain an independent feature-wide `/verify` after implementation tasks complete. Exclude publication from `/verify`; use the repository completion workflow only after verification succeeds.
@@ -91,7 +96,7 @@ Run from the feature worktree. Dependencies stay installed until the full suite 
 ```sh
 cd dot_pi/agent
 npm ci --ignore-scripts
-node --experimental-strip-types --test exact_scripts/lifecycle-prompts.test.mjs exact_scripts/pr-validate-report/collect.test.mjs exact_scripts/pr-validate-report/workspace.test.mjs exact_extensions/pr-cleanup.test.mjs
+node --experimental-strip-types --test exact_scripts/lifecycle-prompts.test.mjs exact_scripts/exact_pr-validate-report/collect.test.mjs exact_scripts/exact_pr-validate-report/workspace.test.mjs exact_extensions/pr-cleanup.test.mjs
 npm test
 npm run test:integration
 npm run test:all
@@ -99,10 +104,26 @@ npm run test:all
 
 Use LSP context/references before editing known JavaScript symbols where applicable, and diagnostics after non-trivial JavaScript changes. No TypeScript production edits are planned, but `test:all` includes the repository type check and smoke check.
 
-Before applying, use `chezmoi --source "$PWD" diff <explicit-target-path>` from the feature worktree root. Preview both changed prompt targets and each retired renderer target. Apply only those reviewed explicit paths. Do not apply the entire scripts directory because it includes unrelated managed targets.
+Task 1 precedes the directory rename. For its focused check, run the workspace and cleanup test files at their existing source paths. The focused command above is for the completed implementation after Task 2.
+
+Before applying, use `chezmoi --source "$PWD" diff <explicit-target-path>` from the feature worktree root for every path in this deployment list:
+- `~/.pi/agent/scripts/pr-validate-report/workspace.mjs`
+- `~/.pi/agent/scripts/pr-validate-report/workspace.test.mjs`
+- `~/.pi/agent/scripts/lifecycle-prompts.test.mjs`
+- `~/.pi/agent/prompts/pr-validate.md`
+- `~/.pi/agent/prompts/pr-address-feedback.md`
+- `~/.pi/agent/scripts/pr-validate-report/render.mjs` (delete)
+- `~/.pi/agent/scripts/pr-validate-report/render.test.mjs` (delete)
+- `~/.pi/agent/scripts/pr-validate-report/template.html` (delete)
+- `~/.pi/agent/scripts/pr-validate-report/example.json` (delete)
+
+Apply only these reviewed explicit paths after verification, deploying the hardened helper and updated tests before the prompt that permits edits. The source-directory rename does not change target paths. Verify that moved collector files render without content changes; if implementation changes another target, add it to this explicit preview and apply list before proceeding. Never apply the entire scripts directory or the exact child directory because that can delete unreviewed local files. A directory-level diff can be empty while file-level differences exist; check each listed file.
 
 ## Rollout and rollback
 Apply only after verification. Use the repository's default feature-branch PR workflow; do not push directly to `main` or bypass protections. A prompt reload is required before testing the revised command in an existing Pi session. Existing report files remain untouched. Reverting the feature commit and applying its explicit targets restores the old prompt and renderer.
+
+## Learning candidates
+- 2026-12-18: An exact chezmoi parent does not make nested directories exact. A temporary fixture with `exact_scripts/pr-validate-report/` returned `not managed` for a retired file; after renaming the child to `exact_pr-validate-report/`, the explicit file diff showed deletion while the directory diff was still empty — evidence: `chezmoi --source <fixture-source> --destination <fixture-target> diff <retired-file>`; source mapping in `dot_pi/agent/exact_scripts/pr-validate-report/`.
 
 ## Post-publication validation
 - Owner: Matteo. After application and `/reload`, run `/pr-validate` on a representative same-repository PR. Confirm that output is concise chat, no review JSON/HTML is generated, any experiments run in the detached worktree, retained tests are identified, and no GitHub write occurs. This gates declaring the revised review useful for regular use; it does not block local verification or opening the implementation PR.

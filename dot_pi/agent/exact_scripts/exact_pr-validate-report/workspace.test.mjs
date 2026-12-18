@@ -131,6 +131,64 @@ for (const [name, options, error] of [
   });
 }
 
+async function reviewFixture(t) {
+  const { temp } = fixture(t);
+  const base = join(temp, 'base');
+  const root = join(temp, '.worktrees');
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  git(temp, 'init', '--quiet', base);
+  git(base, 'remote', 'add', 'origin', 'https://github.com/DataDog/example.git');
+  writeFileSync(join(base, 'source.txt'), 'v1\n');
+  git(base, 'add', '.');
+  const commit = (message) => git(base, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-am', message, '--quiet');
+  commit('first');
+  const first = git(base, 'rev-parse', 'HEAD');
+  writeFileSync(join(base, 'source.txt'), 'v2\n');
+  commit('second');
+  const second = git(base, 'rev-parse', 'HEAD');
+  const input = { url, base, remote: 'origin', headOid: first, root };
+  const { worktree } = await ensureWorktree(input);
+  return { base, root, git, first, second, input, worktree };
+}
+
+for (const state of ['branch-attached', 'locked', 'prunable']) {
+  test(`ensureWorktree refuses a ${state} registered path without changing it`, async (t) => {
+    const { base, git, first, second, input, worktree } = await reviewFixture(t);
+    if (state === 'branch-attached') git(worktree, 'checkout', '-b', 'review-branch');
+    if (state === 'locked') git(base, 'worktree', 'lock', '--reason', 'retained review', worktree);
+    const headFile = git(worktree, 'rev-parse', '--git-path', 'HEAD');
+    if (state === 'prunable') rmSync(join(worktree, '.git'));
+    const registration = git(base, 'worktree', 'list', '--porcelain');
+    assert.match(registration, new RegExp(state === 'branch-attached' ? 'branch refs/heads/review-branch' : state));
+    const savedHead = readFileSync(headFile, 'utf8');
+    for (const headOid of [first, second]) {
+      await assert.rejects(ensureWorktree({ ...input, headOid }), /registered, unlocked, detached/);
+      assert.equal(git(base, 'rev-parse', 'HEAD'), second);
+      assert.equal(readFileSync(headFile, 'utf8'), savedHead);
+      assert.equal(readFileSync(join(worktree, 'source.txt'), 'utf8'), 'v1\n');
+      assert.equal(git(base, 'worktree', 'list', '--porcelain'), registration);
+    }
+    assert.equal(existsSync(join(worktree, '.git')), state !== 'prunable');
+  });
+}
+
+test('reproduction tests survive rejected reuse and cleanup with both HEADs unchanged', async (t) => {
+  const { base, root, git, first, second, input, worktree } = await reviewFixture(t);
+  const reproduction = join(worktree, 'reproduction.test.mjs');
+  const content = 'import assert from "node:assert/strict";\nassert.equal(1, 1);\n';
+  writeFileSync(reproduction, content);
+  for (const operation of [
+    () => ensureWorktree({ ...input, headOid: second }),
+    () => cleanup({ url, root }),
+  ]) {
+    await assert.rejects(operation(), /dirty/);
+    assert.equal(readFileSync(reproduction, 'utf8'), content);
+    assert.equal(git(base, 'rev-parse', 'HEAD'), second);
+    assert.equal(git(worktree, 'rev-parse', 'HEAD'), first);
+    assert.equal(git(worktree, 'status', '--porcelain'), '?? reproduction.test.mjs');
+  }
+});
+
 test('ensureWorktree creates, reuses, updates, and rejects dirty review worktrees', async (t) => {
   const { temp } = fixture(t);
   const base = join(temp, 'base');

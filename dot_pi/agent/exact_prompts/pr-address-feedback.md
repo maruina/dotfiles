@@ -56,7 +56,7 @@ Do not judge a comment from its hunk alone. First understand the PR enough to as
 6. Use `codebase-research` when a concern depends on callers, alternate paths, generated code, existing patterns, or broader system behavior.
 7. Use LSP semantic tools when they materially clarify definitions, callers, implementations, or impact.
 
-Build a **targeted model**, not a full `/pr-validate` walkthrough. Establish only:
+Build a **targeted model**, not the full investigation used by `/pr-validate`. Establish only:
 - the PR’s intended outcome;
 - the affected entry point and execution/data path;
 - the relevant contracts, invariants, compatibility boundaries, and failure modes;

@@ -68,25 +68,40 @@ Report commands and results concisely, including meaningful experiments that ref
 Prompt assertions establish instruction contracts, not reliable model compliance. Automated tests cannot prove that future reviews reproduce the correct defect, read all relevant context, or meet the intended usefulness. A real review is a user-acceptance check after application, not a prerequisite requiring publication during implementation.
 
 ## Tasks
+**Execution writer:** ai-gw-openai/openai/gpt-6.1-sol
+
 ### Task 1: Harden workspace reuse before permitting test edits
-- [ ] Strengthen `dot_pi/agent/exact_scripts/pr-validate-report/workspace.mjs` reuse checks to reject branch-attached, locked, and prunable worktrees before checkout or edits. Add negative fixtures that prove those paths are not changed.
-- [ ] Add a real-Git workspace test that writes a reproduction test into a verified detached worktree, proves reuse and cleanup refuse the dirty path, and proves the file and both repository HEADs remain unchanged after those refusals. Run workspace and cleanup tests before Task 2; this prerequisite must hold at every committed implementation boundary.
+- [x] Strengthen `dot_pi/agent/exact_scripts/pr-validate-report/workspace.mjs` reuse checks to reject branch-attached, locked, and prunable worktrees before checkout or edits. Add negative fixtures that prove those paths are not changed.
+- [x] Add a real-Git workspace test that writes a reproduction test into a verified detached worktree, proves reuse and cleanup refuse the dirty path, and proves the file and both repository HEADs remain unchanged after those refusals. Run workspace and cleanup tests before Task 2; this prerequisite must hold at every committed implementation boundary.
 
 ### Task 2: Replace the review contract and retire reports
 Keep the source-directory rename, script-reference resolution, prompt rewrite, and report deletion in one coherent change so no committed state references missing renderer files.
 
-- [ ] Rename `dot_pi/agent/exact_scripts/pr-validate-report/` to `dot_pi/agent/exact_scripts/exact_pr-validate-report/`. Keep runtime references unchanged. Update `lifecycle-prompts.test.mjs` script-reference checks for plain and prefixed source segments and add regression cases for source paths, rendered paths, and missing scripts.
-- [ ] Rewrite `dot_pi/agent/exact_prompts/pr-validate.md` around the decisions above, keeping URL validation, repository identity, SHA verification, untrusted-content handling, account routing, fork restrictions, and tool-specific safety guidance.
-- [ ] Remove report output and checklist-driven verdict rules. Add isolated reproduction-test permissions, hypothesis verification, concise findings, suggested fixes, evidence limits, and artifact retention.
-- [ ] Update only the stale walkthrough reference in `dot_pi/agent/exact_prompts/pr-address-feedback.md`.
-- [ ] Add focused contract tests to `dot_pi/agent/exact_scripts/lifecycle-prompts.test.mjs` for AC1–AC4 and remove the renderer-path expectation.
-- [ ] Delete only `render.mjs`, `render.test.mjs`, `template.html`, and `example.json` under `dot_pi/agent/exact_scripts/exact_pr-validate-report/`. Keep the collector, hardened workspace helper, and their tests.
-- [ ] Confirm `/pr-cleanup` and all active helper references still work without renderer files. Do not rewrite archived plans or historical designs.
-- [ ] Check documentation and `AGENTS.md` impact. The prompt owns this lifecycle contract; no global policy or helper interface changes are intended. Update other active documentation only if research finds a directly invalidated statement.
+- [x] Rename `dot_pi/agent/exact_scripts/pr-validate-report/` to `dot_pi/agent/exact_scripts/exact_pr-validate-report/`. Keep runtime references unchanged. Update `lifecycle-prompts.test.mjs` script-reference checks for plain and prefixed source segments and add regression cases for source paths, rendered paths, and missing scripts.
+- [x] Rewrite `dot_pi/agent/exact_prompts/pr-validate.md` around the decisions above, keeping URL validation, repository identity, SHA verification, untrusted-content handling, account routing, fork restrictions, and tool-specific safety guidance.
+- [x] Remove report output and checklist-driven verdict rules. Add isolated reproduction-test permissions, hypothesis verification, concise findings, suggested fixes, evidence limits, and artifact retention.
+- [x] Update only the stale walkthrough reference in `dot_pi/agent/exact_prompts/pr-address-feedback.md`.
+- [x] Add focused contract tests to `dot_pi/agent/exact_scripts/lifecycle-prompts.test.mjs` for AC1–AC4 and remove the renderer-path expectation.
+- [x] Delete only `render.mjs`, `render.test.mjs`, `template.html`, and `example.json` under `dot_pi/agent/exact_scripts/exact_pr-validate-report/`. Keep the collector, hardened workspace helper, and their tests.
+- [x] Confirm `/pr-cleanup` and all active helper references still work without renderer files. Do not rewrite archived plans or historical designs.
+- [x] Check documentation and `AGENTS.md` impact. The prompt owns this lifecycle contract; no global policy or helper interface changes are intended. Update other active documentation only if research finds a directly invalidated statement.
 
 ### Task 3: Verify and prepare the handoff
-- [ ] Run the focused tests below, then the complete test tiers. Resolve failures within scope and record limitations.
-- [ ] Preview chezmoi changes for every target in the deployment list below from the feature worktree. Confirm that the changes include the hardened workspace helper, updated workspace and lifecycle tests, both prompts, and only the four intended renderer deletions. Inspect explicit file diffs; an empty directory diff is not proof of no changes.
+- [x] Run the focused tests below, then the complete test tiers. Resolve failures within scope and record limitations.
+- [x] Preview chezmoi changes for every target in the deployment list below from the feature worktree. Confirm that the changes include the hardened workspace helper, updated workspace and lifecycle tests, both prompts, and only the four intended renderer deletions. Inspect explicit file diffs; an empty directory diff is not proof of no changes.
+
+## Execution results
+- Completed the ungrouped plan on 2026-12-18. Task 1 workspace and cleanup tests passed before Task 2 began (17 tests). The final focused command passed all 50 tests.
+- `ensureWorktree` rejects branch-attached, locked, and prunable registrations before it can reuse or update them. Real-Git fixtures cover both matching and changed requested SHAs, preserve registration and file contents, and verify that dirty reproduction files and both repository HEADs survive rejected reuse and cleanup.
+- Renamed the source child directory with `exact_`; runtime paths and the `/pr-cleanup` interface are unchanged. Both collector files are byte-identical to their original source files. Removed only the four renderer files. Active-reference searches found no remaining renderer consumer; negative contract assertions still name retired files to prevent regression.
+- The prompt permits bounded local test experiments and requires evidence-labeled, concise chat recommendations. Supplemental context reads are capped at 100 commits and 10 adjacent PRs, with truncation disclosed. Base attribution must use Git objects or another safe control within the permitted workspace; broader experiments require approval.
+- Checked active documentation and `AGENTS.md`; only the author-side walkthrough reference was invalidated. The lifecycle contract remains in the prompt, so no global guidance or helper interface changed.
+- Ran `npm ci --ignore-scripts`. The first `npm test` inherited `PI_STAGE_RUNNER_CHILD` and failed four tests that expect interactive extension behavior. Ran subsequent full tiers with `env -u PI_STAGE_RUNNER_CHILD` scoped to the test subprocess, without changing source assertions or the managed session environment. `npm test` passed (416 passed, 3 skipped), `npm run test:integration` passed (71 tests), and `npm run test:all` passed, including repeated fast/integration tests, typecheck, and smoke. The three skips are the existing opt-in Rex/Pi startup smoke tests in `rex-fork/rex-fork.test.mjs` (`PI_REX_FORK_SMOKE` was not enabled). npm reported five dependency vulnerabilities (one moderate, one high, three critical); dependency manifests and lockfiles were not changed.
+- LSP diagnostics were empty for the workspace helper, workspace tests, and lifecycle prompt tests. `git diff --check` passed. Dependencies were retained through the complete suite and then removed as required.
+- Previewed all nine explicit deployment targets using `chezmoi --source "$PWD" diff <target>`. Inspected the five content changes and confirmed deletion-only previews for the four renderer targets. Explicit previews of both collector targets were empty. No targets outside the deployment list changed, and no apply was run.
+- Independent feature-wide verification and prompt review remain pending; this execution does not claim independent verification. The representative live PR review remains a post-application user-acceptance check. No apply, push, publication, or PR creation is authorized in this run.
+
+**Skills loaded and used:** skill-loader, codebase-research, chezmoi, write, cli-best-practices, learning-candidates.
 
 ## Verification commands
 Obtain an independent feature-wide `/verify` after implementation tasks complete. Exclude publication from `/verify`; use the repository completion workflow only after verification succeeds.
@@ -124,6 +139,7 @@ Apply only after verification. Use the repository's default feature-branch PR wo
 
 ## Learning candidates
 - 2026-12-18: An exact chezmoi parent does not make nested directories exact. A temporary fixture with `exact_scripts/pr-validate-report/` returned `not managed` for a retired file; after renaming the child to `exact_pr-validate-report/`, the explicit file diff showed deletion while the directory diff was still empty — evidence: `chezmoi --source <fixture-source> --destination <fixture-target> diff <retired-file>`; source mapping in `dot_pi/agent/exact_scripts/pr-validate-report/`.
+- 2026-12-18: Full extension tests inherit `PI_STAGE_RUNNER_CHILD` from a managed lifecycle session, which disables interactive behavior and causes unrelated failures. Unset it only in the test subprocess, not the managed session — evidence: `env -u PI_STAGE_RUNNER_CHILD npm test` passed 416 tests after the inherited-variable run failed four tests in `lifecycle-preflight.test.mjs`, `stage-runner/inspect.test.ts`, and `user-context.test.mjs`.
 
 ## Post-publication validation
 - Owner: Matteo. After application and `/reload`, run `/pr-validate` on a representative same-repository PR. Confirm that output is concise chat, no review JSON/HTML is generated, any experiments run in the detached worktree, retained tests are identified, and no GitHub write occurs. This gates declaring the revised review useful for regular use; it does not block local verification or opening the implementation PR.

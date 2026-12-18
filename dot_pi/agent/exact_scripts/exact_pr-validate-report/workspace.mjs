@@ -116,6 +116,9 @@ export async function ensureWorktree({ url, base, remote, headOid, sparse = [], 
       .split("\0\0").filter(Boolean).map((entry) => entry.split("\0"));
     const registered = entries.slice(1).find(([entryPath]) => entryPath === `worktree ${physical}`);
     if (!registered) throw new Error(`Existing path is not a registered worktree of ${basePhysical}: ${worktree}`);
+    if (!registered.includes("detached") || registered.some((field) => /^(locked|prunable)( |$)/.test(field))) {
+      throw new Error("Expected a registered, unlocked, detached review worktree");
+    }
     const toplevel = realpathSync((await git(physical, "rev-parse", "--show-toplevel")).trim());
     if (toplevel !== physical) throw new Error(`Worktree physical root mismatch: expected ${physical}, observed ${toplevel}`);
     const wtRemotes = (await git(physical, "remote", "-v")).split("\n");

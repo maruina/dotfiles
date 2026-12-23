@@ -49,6 +49,33 @@ test("work settings preserve other defaults and allow an empty input", sourceOnl
   assert.equal(empty.defaultModel, undefined);
 });
 
+test("work settings cap Opus compaction and preserve other compaction choices", sourceOnly, () => {
+  const input = {
+    compaction: {
+      enabled: false,
+      reserveTokens: 20000,
+      modelOverrides: {
+        "anthropic/claude-opus-5-6": { reserveTokens: 16384, keepRecentTokens: 10000 },
+        "google/gemini-4-neon": { reserveTokens: 30000 },
+      },
+    },
+  };
+  const settings = renderSettings("work", input);
+  assert.deepEqual(settings.compaction, {
+    ...input.compaction,
+    modelOverrides: {
+      ...input.compaction.modelOverrides,
+      "anthropic/claude-opus-5-6": { reserveTokens: 600000, keepRecentTokens: 10000 },
+    },
+  });
+  assert.deepEqual(renderSettings("work", {}).compaction, {
+    modelOverrides: { "anthropic/claude-opus-5-6": { reserveTokens: 600000 } },
+  });
+  assert.deepEqual(renderSettings("work", settings), settings);
+  assert.deepEqual(renderSettings("personal", input).compaction, input.compaction);
+  assert.equal(renderSettings("personal", {}).compaction, undefined);
+});
+
 test("personal settings do not migrate runtime defaults or install cost-router", sourceOnly, () => {
   const settings = renderSettings("personal", { defaultProvider: "ai-gw-openai", defaultModel: "openai/gpt-6.1-sol" });
   assert.equal(settings.defaultProvider, "ai-gw-openai");

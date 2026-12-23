@@ -10,6 +10,10 @@ fi
 
 printf '%s\n' "$input" | jq '
 {{- if eq .profile "work" }}
+  # Migrate a retired provider default without changing other runtime choices.
+  if .defaultProvider == "ai-gw-openai" and (.defaultModel | type == "string") then
+    .defaultProvider = "openai" | .defaultModel |= sub("^openai/"; "")
+  else . end |
   .skills = [
     "{{ .chezmoi.homeDir }}/.pi/agent/skills_work",
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/chonk-upload/skills/chonk-upload",
@@ -21,7 +25,6 @@ printf '%s\n' "$input" | jq '
   ] |
   .packages = [
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/dd-ai-gateway",
-    "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/cost-router",
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/confluence-cli",
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/pi-npm-guard",
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/prompt-stash",

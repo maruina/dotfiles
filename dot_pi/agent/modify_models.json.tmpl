@@ -165,9 +165,9 @@ JSON
 )
 {{- if eq .profile "work" }}
 
-# Keep the generated Gateway catalog separate from the managed provider overrides.
+# Keep generated Gateway providers except those replaced by dd-ai-gateway.
 jq -s --argjson managed "$managed" '
-  (.[0].providers // {} | with_entries(select(.key | startswith("ai-gw-")))) as $gateway |
+  (.[0].providers // {} | del(.["ai-gw-openai"], .["ai-gw-anthropic-200k"], .["ai-gw-anthropic-1m"], .["ai-gw-google"]) | with_entries(select(.key | startswith("ai-gw-")))) as $gateway |
   $managed | .providers += $gateway
 '
 {{- else }}

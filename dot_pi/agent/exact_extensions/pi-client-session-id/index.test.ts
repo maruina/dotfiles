@@ -112,16 +112,21 @@ test("catalog uses stock providers with headers-only overlays", () => {
   }
 });
 
-test("catalog preserves generated Gateway providers on apply", (t) => {
+test("catalog removes duplicate Gateway providers and preserves other generated providers on apply", (t) => {
   const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
   if (!existsSync(resolve(repositoryRoot, "dot_pi/agent/modify_models.json.tmpl"))) {
     t.skip("requires the chezmoi source template");
     return;
   }
   const provider = { baseUrl: "https://example.invalid" };
-  const catalog = renderedCatalog({ providers: { "ai-gw-openai": provider, unmanaged: provider } });
-  assert.deepEqual(catalog.providers["ai-gw-openai"], provider);
+  const duplicates = ["ai-gw-openai", "ai-gw-anthropic-200k", "ai-gw-anthropic-1m", "ai-gw-google"];
+  const input = { providers: Object.fromEntries([...duplicates, "ai-gw-logical", "ai-gw-custom", "unmanaged"].map((key) => [key, provider])) };
+  const catalog = renderedCatalog(input);
+  for (const key of duplicates) assert.equal(catalog.providers[key], undefined, `${key} must not duplicate the stock provider`);
+  assert.deepEqual(catalog.providers["ai-gw-logical"], provider);
+  assert.deepEqual(catalog.providers["ai-gw-custom"], provider);
   assert.equal(catalog.providers.unmanaged, undefined);
+  assert.deepEqual(renderedCatalog(catalog), catalog);
 });
 
 test("an environment-backed session-id header requires the extension entrypoint", () => {

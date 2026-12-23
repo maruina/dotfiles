@@ -122,7 +122,7 @@ Use 1Password only. Never hardcode secrets:
 ```
 
 ## Pi models
-The work-profile `dd-ai-gateway` package provides models under stock provider names. The `cost-router` package uses generated `ai-gw-*` providers as routing candidates. Keep the generated catalog out of `dot_pi/agent/modify_models.json.tmpl`. The template preserves existing `ai-gw-*` entries and manages the stock provider overlays.
+The work-profile `dd-ai-gateway` package provides models under stock provider names. `dot_pi/agent/modify_models.json.tmpl` manages their overlays and removes the duplicate generated providers `ai-gw-openai`, `ai-gw-anthropic-200k`, `ai-gw-anthropic-1m`, and `ai-gw-google`. It preserves other generated `ai-gw-*` entries, including `ai-gw-logical` for GLM/DeepSeek/Kimi aliases on the Internal AI Gateway. Keep the generated catalog out of the template. A standalone `refresh-models` run can recreate the duplicates.
 
 ## Completion workflow
 For verified changes, unless unsafe or the user asked for preview only:

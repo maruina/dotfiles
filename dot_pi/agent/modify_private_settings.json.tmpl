@@ -23,8 +23,9 @@ printf '%s\n' "$input" | jq '
     "{{ .chezmoi.homeDir }}/dd/claude-marketplace/compute-support/skills",
     "{{ .chezmoi.homeDir }}/dd/claude-marketplace/dd/skills/conductor"
   ] |
+  # deliberate: retain this worktree until upstream PR 620 merges, then restore the main-checkout path.
   .packages = [
-    "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/dd-ai-gateway",
+    "{{ .chezmoi.homeDir }}/dd/.worktrees/datadog-pi-packages/maruina-fix-google-frontier-routing/packages/dd-ai-gateway",
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/confluence-cli",
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/pi-npm-guard",
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/prompt-stash",

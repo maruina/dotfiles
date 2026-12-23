@@ -14,6 +14,7 @@ printf '%s\n' "$input" | jq '
   if .defaultProvider == "ai-gw-openai" and (.defaultModel | type == "string") then
     .defaultProvider = "openai" | .defaultModel |= sub("^openai/"; "")
   else . end |
+  .compaction.modelOverrides["anthropic/claude-opus-5-6"].reserveTokens = 600000 |
   .skills = [
     "{{ .chezmoi.homeDir }}/.pi/agent/skills_work",
     "{{ .chezmoi.homeDir }}/go/src/github.com/DataDog/datadog-pi-packages/packages/chonk-upload/skills/chonk-upload",

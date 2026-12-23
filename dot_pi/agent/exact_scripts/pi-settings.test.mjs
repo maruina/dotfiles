@@ -29,7 +29,9 @@ test("work settings remove cost-router and migrate the retired OpenAI default", 
     enabledModels: ["openai/gpt-6.1-sol", "ai-gw-logical/glm-5-3-flash"],
   };
   const settings = renderSettings("work", input);
-  assert.ok(settings.packages.some((entry) => entry.endsWith("/packages/dd-ai-gateway")));
+  const gatewayPackages = settings.packages.filter((entry) => entry.endsWith("/packages/dd-ai-gateway"));
+  assert.equal(gatewayPackages.length, 1);
+  assert.ok(gatewayPackages[0].endsWith("/dd/.worktrees/datadog-pi-packages/maruina-fix-google-frontier-routing/packages/dd-ai-gateway"));
   assert.ok(settings.packages.every((entry) => !entry.includes("cost-router")));
   assert.equal(settings.defaultProvider, "openai");
   assert.equal(settings.defaultModel, "gpt-6.1-sol");

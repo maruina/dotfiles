@@ -31,7 +31,7 @@ test("work settings remove cost-router and migrate the retired OpenAI default", 
   const settings = renderSettings("work", input);
   const gatewayPackages = settings.packages.filter((entry) => entry.endsWith("/packages/dd-ai-gateway"));
   assert.equal(gatewayPackages.length, 1);
-  assert.ok(gatewayPackages[0].endsWith("/dd/.worktrees/datadog-pi-packages/maruina-fix-google-frontier-routing/packages/dd-ai-gateway"));
+  assert.ok(gatewayPackages[0].endsWith("/go/src/github.com/DataDog/datadog-pi-packages/packages/dd-ai-gateway"));
   assert.ok(settings.packages.every((entry) => !entry.includes("cost-router")));
   assert.equal(settings.defaultProvider, "openai");
   assert.equal(settings.defaultModel, "gpt-6.1-sol");
